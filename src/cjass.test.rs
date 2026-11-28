@@ -8,12 +8,7 @@ fn all(_: &str) -> bool {
 /// include; its text and its errors' messages.
 fn run_with(files: &[(&str, &str)], feature: &dyn Fn(&str) -> bool) -> (String, Vec<String>, Made) {
     let include = |_: &str, path: &str| files.iter().find(|(n, _)| *n == path).map(|(n, t)| (n.to_string(), t.to_string()));
-    let game = |n: &str| match n {
-        "Scripts\\common.j" => Some("type timer extends handle\ntype hashtable extends handle\nnative CreateTimer takes nothing returns timer\nnative InitHashtable takes nothing returns hashtable\nnative GetExpiredTimer takes nothing returns timer\nnative DisplayTextToPlayer takes player p, real x, real y, string s returns nothing\n".to_string()),
-        "Scripts\\Blizzard.j" => Some("globals\n    constant real bj_PI = 3.14159\n    constant integer bj_MAX = -1 // max\n    constant string bj_S = \"a // b\"\n    constant integer bj_X = bj_MAX\nendglobals\nfunction DisplayTextToPlayerBJ takes player p, real x, real y, string s returns nothing\n    call DisplayTextToPlayer(p, x, y, s)\nendfunction\nfunction SwapBJ takes player p, real x, real y, string s returns nothing\n    call DisplayTextToPlayer(p, y, x, s)\nendfunction\n".to_string()),
-        _ => None,
-    };
-    let o = Options { feature, include: &include, game: &game, debug: true, date: "2026.11.28".into(), time: "12:00:00".into() };
+    let o = Options { feature, include: &include, debug: true, date: "2026.11.28".into(), time: "12:00:00".into() };
     let made = preprocess(files[0].0, files[0].1, &o);
     (made.map.text.clone(), made.errors.iter().map(|(_, m)| m.clone()).collect(), made)
 }
@@ -118,26 +113,33 @@ fn a_feature_off_leaves_its_lines() {
 
 
 /// cJass's library: the files `include` finds when the project has none of
-/// the name (its own first); made of the game's scripts where it's theirs.
+/// the name (its own first; off, none).
 #[test]
 fn the_standard_library() {
-    let (t, e) = run("include \"cj_types.j\"\ninclude \"cj_typesEx.j\"\nint t = new timer\nhashtable h = new hashtable\nvoid f(float x) {\n}\n");
-    assert!(e.is_empty(), "{e:?}");
-    assert!(t.contains("integer t = CreateTimer()") && t.contains("hashtable h = InitHashtable()") && t.contains("function f takes real x returns nothing"), "{t}");
-    let (t, e) = run("include \"cj_order.j\"\ncall IssueImmediateOrderById(u, OrderId(\"stop\"))\nset o = order_smart\nset n = OrderId(s)\n");
-    assert!(e.is_empty(), "{e:?}");
-    assert!(t.contains("IssueImmediateOrderById(u, 851972)") && t.contains("set o = 851971") && t.contains("OrderId(s)"), "{t}");
-    // Blizzard.j's constants of a literal, its functions only calling a
-    // native with their parameters in order.
-    let (t, e) = run("include \"cj_antibj_base.j\"\nset r = bj_PI * bj_MAX\ncall DisplayTextToPlayerBJ(p, 0, 0, bj_S)\ncall SwapBJ(p, 0, 0, \"\")\nset x = bj_X\n");
-    assert!(e.is_empty(), "{e:?}");
-    assert!(t.contains("set r = 3.14159 * -1") && t.contains("call DisplayTextToPlayer(p, 0, 0, \"a // b\")") && t.contains("call SwapBJ(") && t.contains("set x = bj_X"), "{t}");
-    let (t, e) = run("include \"cj_print.j\"\nvoid f(int i) {\n    printf(\"%i\", i)\n}\n");
-    assert!(e.is_empty(), "{e:?}");
-    assert!(t.contains("function cj_print_b takes boolean b") && t.contains("    DisplayTimedTextToPlayer(GetLocalPlayer(), 0, 0, 10, I2S(i))"), "{t}");
-    // The project's own file first; the library off: no such file.
+    let (t, e) = run("include \"cj_types.j\"\nint x\n");
+    assert!(e.is_empty() && t.contains("integer x"), "{e:?} {t}");
     let (t, _, _) = run_with(&[("a.j", "include \"cj_types.j\"\nint x\n"), ("cj_types.j", "define int = mine\n")], &all);
     assert!(t.contains("mine x"), "{t}");
     let (_, e, _) = run_with(&[("a.j", "include \"cj_types.j\"\n")], &|f| f != "stdlib");
     assert_eq!(e, ["include: no file \"cj_types.j\""]);
+}
+
+/// AdicHelper's `define`s: comments in a block, a space before the
+/// parameters, `<text>(a, b)` overloaded by their number, a value going
+/// on past `\` (a comment after it).
+#[test]
+fn defines_as_adichelper_reads_them() {
+    let (t, e) = run("define {\n    // a comment\n    /* and\n       one more */\n    F (a) = f(a)\n    <new x>() = X0()\n    <new x>(a) = X1(a)\n    <call G> (a) = g(a)\n    long = 1 + \\ // the rest\n           2\n}\nF(1)\nnew x()\nnew x(5)\ncall G(2)\nlong\n");
+    assert!(e.is_empty(), "{e:?}");
+    assert!(t.contains("f(1)\nX0()\nX1(5)\ng(2)\n1 +            2\n"), "{t}");
+}
+
+/// The manual's 3.6: a private macro of a scope, its name's outside it
+/// hidden there and back after it.
+#[test]
+fn private_macros_of_a_scope() {
+    let (t, e) = run("define msg = \"X\"\nnothing a () {\n    BJDebugMsg(msg)\n}\nlibrary A {\n    define private msg = \"A\"\n    nothing b () {\n        BJDebugMsg(msg)\n    }\n}\nscope B\n    define private msg = \"B\"\n    BJDebugMsg(msg)\nendscope\nBJDebugMsg(msg)\n");
+    assert!(e.is_empty(), "{e:?}");
+    let said: Vec<&str> = t.lines().filter(|l| l.contains("BJDebugMsg")).map(str::trim).collect();
+    assert_eq!(said, ["BJDebugMsg(\"X\")", "BJDebugMsg(\"A\")", "BJDebugMsg(\"B\")", "BJDebugMsg(\"X\")"]);
 }

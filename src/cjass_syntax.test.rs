@@ -65,3 +65,22 @@ fn every_piece_where_it_s_written() {
     assert_eq!(l.origin(10), Some((Spelling::new("a.j", 1, 9), None)));
     assert_eq!(l.origin(21), Some((Spelling::new("a.j", 1, 14), None)));
 }
+
+/// A `/* */` comment's lines as they are: what's in them isn't cJass's.
+#[test]
+fn a_block_comment_is_left_as_it_is() {
+    let src = "/*\n    a, b; c { d }\n*/\nint i = 1, j\n";
+    let lines: Vec<Line> = src.lines().enumerate().map(|(i, l)| Line::written(l, Spelling::new("a.j", i + 1, 1), None)).collect();
+    let (out, errors) = translate(lines, &|_| true);
+    assert!(errors.is_empty(), "{errors:?}");
+    let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(&text[..3], ["/*", "    a, b; c { d }", "*/"]);
+}
+
+#[test]
+fn several_arrays_in_one_declaration() {
+    let lines = vec![Line::written("string array a, b", Spelling::new("a.j", 1, 1), None)];
+    let (out, _) = translate(lines, &|_| true);
+    let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, ["string array a", "string array b"]);
+}

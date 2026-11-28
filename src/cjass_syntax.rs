@@ -65,7 +65,15 @@ pub fn translate(lines: Vec<Line>, feature: &dyn Fn(&str) -> bool) -> (Vec<Line>
     let mut zinc = false;
     // The segments of every line: `;`, `{`, `}` apart.
     let mut segs: Vec<Line> = Vec::new();
+    // A line of a `/* */` comment: as it is, here and below.
+    let mut block = false;
     for line in lines {
+        let (comment, after) = block_comment(&line.text, block);
+        block = after;
+        if comment {
+            segs.push(line);
+            continue;
+        }
         let t = line.text.trim_start();
         if t.starts_with("//!") {
             let d = t[3..].trim();
@@ -85,9 +93,16 @@ pub fn translate(lines: Vec<Line>, feature: &dyn Fn(&str) -> bool) -> (Vec<Line>
     }
     let mut zinc = false;
     let mut i = 0;
+    let mut block = false;
     while i < segs.len() {
         let seg = segs[i].clone();
         i += 1;
+        let (comment, after) = block_comment(&seg.text, block);
+        block = after;
+        if comment {
+            out.push(seg);
+            continue;
+        }
         let t = seg.text.trim().to_string();
         if t.starts_with("//!") {
             let d = t[3..].trim();
@@ -194,14 +209,21 @@ fn trimmed(line: &Line) -> Line {
     part(line, a + 1, b.max(a) + 1)
 }
 
-/// Lines ending in `\` (outside a comment) joined to the next.
-fn join(lines: Vec<Line>) -> Vec<Line> {
+/// Lines ending in `\` joined to the next, the `\` left out; a `//`
+/// comment after it is the line's end, and left out too (AdicHelper's
+/// 1.3.4.4).
+pub(crate) fn join(lines: Vec<Line>) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
     let mut open = false;
+    let mut block = false;
     for line in lines {
-        let text = line.text.trim_end();
-        let cont = text.ends_with('\\') && !text.trim_start().starts_with("//");
-        let body = if cont { part(&line, 1, text.chars().count()) } else { line.clone() };
+        let (comment, after) = block_comment(&line.text, block);
+        block = after;
+        let chars: Vec<char> = line.text.chars().collect();
+        let code = if comment { chars.len() } else { code_end(&chars) };
+        let end = chars[..code].iter().rposition(|c| !c.is_whitespace()).map_or(0, |k| k + 1);
+        let cont = !comment && end > 0 && chars[end - 1] == '\\';
+        let body = if cont { part(&line, 1, end) } else { line.clone() };
         if open {
             let last = out.last_mut().expect("open");
             last.push_part(&body, 1, body.text.chars().count() + 1);
@@ -211,6 +233,64 @@ fn join(lines: Vec<Line>) -> Vec<Line> {
         open = cont;
     }
     out
+}
+
+/// Where the `//` comment of `chars` starts (outside strings and
+/// rawcodes); its end when it has none.
+pub(crate) fn code_end(chars: &[char]) -> usize {
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match quote {
+            Some(q) => {
+                if c == '\\' {
+                    i += 1;
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '/' && chars.get(i + 1) == Some(&'/') => return i,
+            None => {}
+        }
+        i += 1;
+    }
+    chars.len()
+}
+
+/// A line of `text`, `block` whether a `/* */` comment is open before it:
+/// is it all comment (in one, or starting one), and is one open after it.
+pub(crate) fn block_comment(text: &str, block: bool) -> (bool, bool) {
+    let whole = block || text.trim_start().starts_with("/*");
+    let mut open = block;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let (c, n) = (chars[i], chars.get(i + 1).copied());
+        if open {
+            if c == '*' && n == Some('/') {
+                open = false;
+                i += 1;
+            }
+        } else if let Some(q) = quote {
+            if c == '\\' {
+                i += 1;
+            } else if c == q {
+                quote = None;
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        } else if c == '/' && n == Some('/') {
+            break;
+        } else if c == '/' && n == Some('*') {
+            open = true;
+            i += 1;
+        }
+        i += 1;
+    }
+    (whole, open)
 }
 
 /// `line` split at `;` (`semis`) and around `{` and `}` (`braces`) outside
@@ -457,7 +537,7 @@ fn find_top(text: &str, pat: &str) -> Option<usize> {
                 b'(' | b'[' => depth += 1,
                 b')' | b']' => depth -= 1,
                 b'/' if bytes.get(i + 1) == Some(&b'/') => return None,
-                _ if depth == 0 && text[i..].starts_with(pat) => return Some(i),
+                _ if depth == 0 && bytes[i..].starts_with(pat.as_bytes()) => return Some(i),
                 _ => {}
             },
         }
@@ -559,7 +639,13 @@ fn declarations(line: &Line) -> Vec<Line> {
         return vec![line.clone()];
     }
     // Its first name: right after the type (and `array`).
-    let after_ty = t.find(ty).map(|b| b + ty.len()).unwrap_or(0);
+    let mut after_ty = t.find(ty).map(|b| b + ty.len()).unwrap_or(0);
+    // `type array a, b`: every name an array (AdicHelper's own
+    // `cj_print.j` declares its two so).
+    let spaced = t[after_ty..].len() - t[after_ty..].trim_start().len();
+    if t[after_ty + spaced..].starts_with("array") && t[after_ty + spaced + 5..].starts_with(char::is_whitespace) {
+        after_ty += spaced + 5;
+    }
     let rest = &t[after_ty..];
     let rest_words: Vec<&str> = rest.split_whitespace().collect();
     let is_name = |w: &str| w.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');

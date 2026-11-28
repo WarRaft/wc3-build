@@ -25,9 +25,10 @@
 //! - `enum`: `enum [(name)] { A, B }`, `enum [(name)]` ... `endenum`: the
 //!   names defined as integers, each named enum counting from 0, the
 //!   unnamed ones counting on together.
-//! - `stdlib`: cJass's library ([`crate::cjass_lib`]) for an `include`
-//!   the project has no file for; its `cj_print.j` included, the format
-//!   functions made into strings.
+//! - `stdlib`: cJass's library ([`crate::cjass_lib`], AdicHelper's own
+//!   files) for an `include` the project has no file for, and AdicHelper's
+//!   string formatter (`!@@s ... !@@e`, which `cj_print.j`'s macros
+//!   make), what it makes read for macros again.
 
 use std::collections::{HashMap, HashSet};
 
@@ -42,9 +43,6 @@ pub struct Options<'a> {
     /// Is cJass's feature on (`parser_rs::settings::Settings::cjass_feature`).
     pub feature: &'a dyn Fn(&str) -> bool,
     pub include: &'a Include<'a>,
-    /// The game's scripts (`Scripts\common.j`, `Scripts\Blizzard.j`), for
-    /// the library files made of them.
-    pub game: &'a dyn Fn(&str) -> Option<String>,
     /// `DEBUG`'s value.
     pub debug: bool,
     /// `DATE`'s and `TIME`'s (`yyyy.mm.dd`, `hh:mm:ss`).
@@ -69,6 +67,13 @@ struct Macro {
     defined: Spelling,
 }
 
+/// A scope open: see `Run::scopes`.
+struct Scope {
+    depth: usize,
+    deeper: bool,
+    hidden: Vec<(String, Option<Vec<Macro>>, Vec<(String, Macro)>)>,
+}
+
 /// How deep macros may expand in each other.
 const DEPTH: usize = 64;
 
@@ -81,13 +86,18 @@ struct Run<'a> {
     /// `define <text> = value`: by their text.
     special: Vec<(String, Macro)>,
     guards: HashSet<String>,
+    /// The scopes open (`library`, `scope`, `struct`, `module`,
+    /// `interface`): the braces' depth they're opened at, have they gone
+    /// deeper, and the macros their `define private` hide (each name's,
+    /// and its `<text>` ones).
+    scopes: Vec<Scope>,
+    /// How deep in `{ }` the lines put out are.
+    depth: usize,
     /// The files being put in, outermost first: a cycle's.
     stack: Vec<String>,
     counter: usize,
     enums: HashMap<Option<String>, i64>,
     funcname: String,
-    /// Is the library's `cj_print.j` included.
-    print: bool,
     made: Made,
     /// The lines made, before cJass's syntax is written as JASS's.
     out: Vec<Line>,
@@ -95,7 +105,7 @@ struct Run<'a> {
 
 /// Preprocesses the file `name` (its `text`).
 pub fn preprocess(name: &str, text: &str, o: &Options) -> Made {
-    let mut run = Run { o, macros: HashMap::new(), special: Vec::new(), guards: HashSet::new(), stack: Vec::new(), counter: 0, enums: HashMap::new(), funcname: String::new(), print: false, made: Made::default(), out: Vec::new() };
+    let mut run = Run { o, macros: HashMap::new(), special: Vec::new(), guards: HashSet::new(), scopes: Vec::new(), depth: 0, stack: Vec::new(), counter: 0, enums: HashMap::new(), funcname: String::new(), made: Made::default(), out: Vec::new() };
     run.file(name, text, None);
     // cJass's syntax written as JASS's (`cjass_syntax`).
     let lines = std::mem::take(&mut run.out);
@@ -187,6 +197,8 @@ impl Run<'_> {
         }
         self.stack.push(name.to_string());
         let lines: Vec<Line> = parser_rs::lines::lines(text).enumerate().map(|(i, l)| Line::written(l, Spelling::new(name, i + 1, 1), by)).collect();
+        // `\`: lines joined first, a macro's value's too.
+        let lines = if self.on("line_end") { crate::cjass_syntax::join(lines) } else { lines };
         self.lines(&lines, by);
         self.stack.pop();
     }
@@ -197,8 +209,19 @@ impl Run<'_> {
         let mut conds: Vec<(bool, bool)> = Vec::new();
         let active = |conds: &Vec<(bool, bool)>| conds.iter().all(|(on, _)| *on);
         let mut i = 0;
+        let mut block = false;
         while i < lines.len() {
             let line = &lines[i];
+            // A line of a `/* */` comment: as it is.
+            let (comment, after) = crate::cjass_syntax::block_comment(&line.text, block);
+            block = after;
+            if comment {
+                if active(&conds) {
+                    self.out.push(line.clone());
+                }
+                i += 1;
+                continue;
+            }
             let at = line.origin(1).map_or_else(|| self.made.where_empty(line), |(s, _)| s);
             let text = line.text.trim();
             let word = |w: &str| text.strip_prefix(w).filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).map(str::trim);
@@ -257,10 +280,9 @@ impl Run<'_> {
                         Some(path) => {
                             let path = path.replace("\\\\", "\\");
                             let from = at.file.clone();
-                            let found = (self.o.include)(&from, &path).or_else(|| if self.on("stdlib") { crate::cjass_lib::file(&path, self.o.game) } else { None });
+                            let found = (self.o.include)(&from, &path).or_else(|| if self.on("stdlib") { crate::cjass_lib::file(&path) } else { None });
                             match found {
                                 Some((name, text)) => {
-                                    self.print |= crate::cjass_lib::is_print(&name);
                                     let e = self.made.map.expansion(Expansion { name: format!("include \"{path}\""), defined: Spelling::new(&name, 1, 1), used: at.clone(), parent });
                                     self.file(&name, &text, Some(e));
                                 }
@@ -300,20 +322,99 @@ impl Run<'_> {
                     continue;
                 }
             }
+            self.scope_of(&line.text);
             for made in self.expand(line, parent, &mut Vec::new(), 0) {
                 self.note_function(&made.text);
-                let mut made = self.paste(&made);
-                if self.print {
-                    let (formatted, errors) = crate::cjass_lib::format_calls(&made);
-                    made = formatted;
-                    self.made.errors.extend(errors);
-                }
-                self.out.push(made);
+                let made = self.paste(&made);
+                self.emit(made, parent, 0);
             }
         }
         if !conds.is_empty() {
             let at = lines.last().and_then(|l| l.origin(1)).map_or_else(|| Spelling::new("", 0, 1), |(s, _)| s);
             self.error(at, "`#if` without its `#endif`".into());
+        }
+    }
+
+    /// A line made, put out: AdicHelper's string formatter run over it
+    /// when it has some (`stdlib`), what it makes read for macros again.
+    fn emit(&mut self, made: Line, parent: Option<usize>, depth: usize) {
+        if depth < DEPTH
+            && self.on("stdlib")
+            && let Some(col) = made.text.find(crate::cjass_lib::START).map(|b| made.text[..b].chars().count() + 1)
+        {
+            // Said where the call is: where its outermost macro is used.
+            let at = match made.origin(col) {
+                Some((s, e)) => self.made.map.chain(e).last().map_or(s, |x| x.used.clone()),
+                None => Spelling::new("", 0, 1),
+            };
+            if let Some((formatted, errors)) = crate::cjass_lib::format(&made, &at) {
+                for e in errors {
+                    self.error(at.clone(), e);
+                }
+                for again in self.expand(&formatted, parent, &mut Vec::new(), 0) {
+                    let again = self.paste(&again);
+                    self.emit(again, parent, depth + 1);
+                }
+                return;
+            }
+        }
+        self.out.push(made);
+    }
+
+    /// A scope opened or closed by `text` (a line put out): its private
+    /// macros gone when it closes, what they hid back.
+    fn scope_of(&mut self, text: &str) {
+        let chars: Vec<char> = text.chars().collect();
+        let code: String = chars[..crate::cjass_syntax::code_end(&chars)].iter().collect();
+        let words: Vec<&str> = code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+        let first = words.iter().find(|w| !matches!(**w, "private" | "public" | "static")).copied().unwrap_or("");
+        if matches!(first, "library" | "library_once" | "scope" | "struct" | "module" | "interface") {
+            self.scopes.push(Scope { depth: self.depth, deeper: false, hidden: Vec::new() });
+        }
+        let mut quote: Option<char> = None;
+        for (i, &c) in code.chars().collect::<Vec<_>>().iter().enumerate() {
+            match quote {
+                Some(q) => {
+                    if c == q && (i == 0 || code.chars().nth(i - 1) != Some('\\')) {
+                        quote = None;
+                    }
+                }
+                None => match c {
+                    '"' | '\'' => quote = Some(c),
+                    '{' => {
+                        self.depth += 1;
+                        if let Some(s) = self.scopes.last_mut() {
+                            s.deeper |= self.depth > s.depth;
+                        }
+                    }
+                    '}' => {
+                        self.depth = self.depth.saturating_sub(1);
+                        if self.scopes.last().is_some_and(|s| s.deeper && self.depth <= s.depth) {
+                            self.close_scope();
+                        }
+                    }
+                    _ => {}
+                },
+            }
+        }
+        if matches!(first, "endlibrary" | "endscope" | "endstruct" | "endmodule" | "endinterface") && self.scopes.last().is_some_and(|s| !s.deeper) {
+            self.close_scope();
+        }
+    }
+
+    fn close_scope(&mut self) {
+        let Some(scope) = self.scopes.pop() else { return };
+        for (name, words, texts) in scope.hidden {
+            match words {
+                Some(w) => {
+                    self.macros.insert(name.clone(), w);
+                }
+                None => {
+                    self.macros.remove(&name);
+                }
+            }
+            self.special.retain(|(t, _)| *t != name);
+            self.special.extend(texts);
         }
     }
 
@@ -344,8 +445,12 @@ impl Run<'_> {
         if rest.is_empty() || rest == "{" {
             let close = if rest.is_empty() { "enddefine" } else { "}" };
             let mut j = i + 1;
+            let mut block = false;
             while j < lines.len() && lines[j].text.trim() != close {
-                if !lines[j].text.trim().is_empty() {
+                let (comment, after) = crate::cjass_syntax::block_comment(&lines[j].text, block);
+                block = after;
+                let t = lines[j].text.trim();
+                if !t.is_empty() && !comment && !t.starts_with("//") {
                     j = self.one(lines, j, &trimmed(&lines[j]), set);
                 } else {
                     j += 1;
@@ -375,19 +480,35 @@ impl Run<'_> {
                 self.error(at, "a macro's name `<...>` isn't closed".into());
                 return i + 1;
             };
-            (r[..end].to_string(), None, skip + end + 2)
+            // `<text>(a, b)`, `<text> (a, b)`: its parameters.
+            let after = &r[end + 1..];
+            let spaces = after.len() - after.trim_start().len();
+            match after.trim_start().strip_prefix('(').and_then(|p| p.find(')').map(|c| &p[..c])) {
+                Some(ps) => {
+                    let list: Vec<String> = ps.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+                    let past = end + 2 + spaces + ps.len() + 2;
+                    // A `>` after them (`<A> (a, b)> = ...`): AdicHelper's
+                    // own `cj_antibj_base.j` has it twice, and its macros
+                    // stand; read as without it.
+                    let stray = r[past - 1..].trim_start().strip_prefix('>').map_or(0, |x| r[past - 1..].len() - x.len());
+                    (r[..end].to_string(), Some(list), skip + past + stray)
+                }
+                None => (r[..end].to_string(), None, skip + end + 2),
+            }
         } else {
             let n: String = body_text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
             if n.is_empty() {
                 self.error(at, "a macro needs a name".into());
                 return i + 1;
             }
+            // `NAME(a, b)`, `NAME (a, b)`.
             let after = &body_text[n.len()..];
-            match after.strip_prefix('(') {
+            let spaces = after.len() - after.trim_start().len();
+            match after.trim_start().strip_prefix('(') {
                 Some(r) => match r.find(')') {
                     Some(end) => {
                         let ps: Vec<String> = r[..end].split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-                        (n.clone(), Some(ps), skip + n.len() + end + 2)
+                        (n.clone(), Some(ps), skip + n.len() + spaces + end + 2)
                     }
                     None => {
                         self.error(at, format!("macro {n}: its parameters' `)` is missing"));
@@ -444,8 +565,21 @@ impl Run<'_> {
             }
         };
         let m = Macro { params: params.clone(), body, defined: at.clone() };
+        // Private in a scope: the macros of its name outside hidden till
+        // the scope ends (the manual's 3.6).
+        if body_text.len() != text.len()
+            && let Some(scope) = self.scopes.last_mut()
+            && !scope.hidden.iter().any(|(n, _, _)| *n == name)
+        {
+            let words = if special { None } else { self.macros.remove(&name) };
+            let texts: Vec<(String, Macro)> = if special { self.special.iter().filter(|(t, _)| *t == name).cloned().collect() } else { Vec::new() };
+            self.special.retain(|(t, _)| !special || *t != name);
+            scope.hidden.push((name.clone(), words, texts));
+        }
         if special {
-            self.special.retain(|(t, _)| *t != name);
+            // One a text and number of arguments (overloads, as a name's).
+            let arity = m.params.as_ref().map(Vec::len);
+            self.special.retain(|(t, old)| *t != name || old.params.as_ref().map(Vec::len) != arity);
             self.special.push((name, m));
             return next;
         }
@@ -545,15 +679,36 @@ impl Run<'_> {
             // A special name, as written.
             if macros_on && kind != Tok::Text && kind != Tok::Comment {
                 let rest: String = chars[a - 1..].iter().collect();
-                if let Some((name, m)) = self.special.iter().find(|(s, _)| rest.starts_with(s.as_str()) && !disabled.contains(s)).cloned() {
-                    let end = a + name.chars().count();
-                    out.last_mut().expect("one").push_part(line, from, a);
-                    self.put(&mut out, &m, &name, &[], line, a, parent, disabled, depth);
-                    from = end;
-                    while t < toks.len() && toks[t].1 < end {
-                        t += 1;
+                if let Some(name) = self.special.iter().find(|(s, _)| rest.starts_with(s.as_str()) && !disabled.contains(s)).map(|(s, _)| s.clone()) {
+                    let mut end = a + name.chars().count();
+                    // Its arguments, when it takes some: the overload of
+                    // their number, else the one taking none.
+                    let mut k = end;
+                    while chars.get(k - 1).is_some_and(|c| *c == ' ' || *c == '\t') {
+                        k += 1;
                     }
-                    continue;
+                    let args = if chars.get(k - 1) == Some(&'(') { arguments(&chars, k) } else { None };
+                    let overloads: Vec<Macro> = self.special.iter().filter(|(s, _)| *s == name).map(|(_, m)| m.clone()).collect();
+                    let chosen = match &args {
+                        Some((given, _)) => overloads.iter().find(|m| m.params.as_ref().is_some_and(|p| p.len() == given.len())).or_else(|| overloads.iter().find(|m| m.params.is_none())),
+                        None => overloads.iter().find(|m| m.params.is_none()),
+                    };
+                    if let Some(m) = chosen.cloned() {
+                        out.last_mut().expect("one").push_part(line, from, a);
+                        let given: Vec<Line> = match (&m.params, &args) {
+                            (Some(_), Some((given, past))) => {
+                                end = *past;
+                                given.iter().map(|(x, y)| trimmed(&part(line, *x, *y))).collect()
+                            }
+                            _ => Vec::new(),
+                        };
+                        self.put(&mut out, &m, &name, &given, line, a, parent, disabled, depth);
+                        from = end;
+                        while t < toks.len() && toks[t].1 < end {
+                            t += 1;
+                        }
+                        continue;
+                    }
                 }
             }
             if kind != Tok::Word {

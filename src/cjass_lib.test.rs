@@ -1,64 +1,67 @@
-use super::*;
+use crate::cjass::{preprocess, Options};
 
-fn line(s: &str) -> Line {
-    Line::written(s, Spelling::new("a.j", 1, 1), None)
+/// `text` (the file `a.j`, cJass all on) preprocessed: its text and errors.
+fn run(text: &str) -> (String, Vec<String>) {
+    let include = |_: &str, _: &str| None;
+    let o = Options { feature: &|_| true, include: &include, debug: false, date: String::new(), time: String::new() };
+    let made = preprocess("a.j", text, &o);
+    (made.map.text.clone(), made.errors.iter().map(|(s, m)| format!("{}:{}: {m}", s.file, s.line)).collect())
 }
 
-fn made(s: &str) -> (String, Vec<String>) {
-    let (l, e) = format_calls(&line(s));
-    (l.text, e.into_iter().map(|(_, m)| m).collect())
+/// The last lines `text` makes past the library (its own), trimmed.
+fn made(text: &str) -> (Vec<String>, Vec<String>) {
+    let (t, e) = run(text);
+    let lines: Vec<String> = t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    let from = lines.iter().rposition(|l| l == "endlibrary").map_or(0, |k| k + 1);
+    (lines[from..].to_vec(), e)
 }
 
 #[test]
-fn formats_made_into_strings() {
-    assert_eq!(made("set s = sprintf(\"%i of %i\", a, b + 1)").0, "set s = (I2S(a) + \" of \" + I2S(b + 1))");
-    assert_eq!(made("set s = sprintf(\"hi %s!\", \"you\")").0, "set s = \"hi you!\"");
-    assert_eq!(made("set s = sprintf(\"%s\", name)").0, "set s = name");
-    assert_eq!(made("set s = sprintf(\"\\%i is %v\", 5)").0, "set s = \"%i is 5\"");
-    assert_eq!(made("printf(\"%p has %igold, %b\", p, g, ok)").0, "DisplayTimedTextToPlayer(GetLocalPlayer(), 0, 0, 10, GetPlayerName(p) + \" has |cffffcc00\" + I2S(g) + \"|r, \" + cj_print_b(ok))");
-    assert_eq!(made("call sDialogAddButton(d, \"^ipc: %r\", 0, x, 'A')").0, "call DialogAddButton(d, cj_print_pc(Player(0)) + \": \" + R2S(x), 'A')");
-    assert_eq!(made("sSetTextTagText(t, \"%h\", u, 0.02)").0, "SetTextTagText(t, I2S(GetHandleId(u)), 0.02)");
-    // In another's arguments; the same name as a part of another's.
-    assert_eq!(made("printf(\"<%s>\", sprintf(\"%i\", 1))").0, "DisplayTimedTextToPlayer(GetLocalPlayer(), 0, 0, 10, \"<\" + I2S(1) + \">\")");
-    assert_eq!(made("call my_sprintf(\"%i\")").0, "call my_sprintf(\"%i\")");
-    assert_eq!(made("set s = \"sprintf(\\\"%i\\\")\"").0, "set s = \"sprintf(\\\"%i\\\")\"");
+fn every_library_file_reads_clean() {
+    for f in ["cj_types.j", "cj_types_priv.j", "cj_typesEx.j", "cj_typesEX_priv.j", "cj_order.j", "cj_antibj_base.j", "cj_print.j"] {
+        let (_, e) = run(&format!("include \"{f}\"\n"));
+        assert!(e.is_empty(), "{f}: {e:?}");
+    }
+}
+
+#[test]
+fn formats_as_adichelper_makes_them() {
+    let (t, e) = made("include \"cj_print.j\"\nprintf(\"%i of %p: %s, %b \\% %r^ilumb\", i, p, \"you\", ok, x, w)\ns = sprintf(\"%h\", u)\ns = sprintf(name)\nsDialogAddButton(d, \"%ipc\", 0, 'A')\n");
+    assert!(e.is_empty(), "{e:?}");
+    assert_eq!(
+        t,
+        [
+            "DisplayTimedTextToPlayer(GetLocalPlayer(), 0., 0., 60.,  I2S(i) + \" of \" + cj_sprintf_p[GetPlayerId(p)] + \": you, \" + cj_sprintf_b2s(ok) + \" % \" + R2S(x) + \"|cff00c850\" + I2S(w) + \"|r\" )",
+            "s = I2S(GetHandleId(u))",
+            "s = name",
+            "DialogAddButton (d,  cj_sprintf_pc[0], 'A' )",
+        ]
+    );
+}
+
+/// The manual's 6.3.2: a user's kinds, `setdef cj_sprintf_argTyp_User`,
+/// after the library's own, and back to none.
+#[test]
+fn a_user_s_kinds() {
+    let (t, e) = made("include \"cj_print.j\"\nsetdef cj_sprintf_argTyp_User = \"^u^=<GetUnitName($)>^xy^=(<R2S(GetUnitX($))>, <R2S(GetUnitY($))>)\"\ns = sprintf(\"%u at %xy\", a, b, b)\nsetdef cj_sprintf_argTyp_User =\ns = sprintf(\"%u\", a)\n");
+    assert_eq!(t[0], "s = GetUnitName(a) + \" at (\" + R2S(GetUnitX(b)) + \", \" + R2S(GetUnitY(b)) + \")\"");
+    assert_eq!(t[1], "s = (***unknown type***) + \"u\"");
+    assert_eq!(e, ["a.j:5: an unknown type in the format: %u"]);
 }
 
 #[test]
 fn a_format_wrong_is_said() {
-    assert_eq!(made("printf(s, 1)").1, ["printf's format isn't a string literal: s"]);
-    assert_eq!(made("printf(\"%i %i\", 1)").1, ["printf: no argument for its %i"]);
-    assert_eq!(made("printf(\"%i\", 1, 2)").1, ["printf: 1 argument(s) more than its format takes"]);
+    let (t, e) = made("include \"cj_print.j\"\ns = sprintf(\"%i and %i\", a)\n");
+    assert_eq!(t, ["s = I2S(a) + \" and \" + I2S((***unknown arg***))"]);
+    assert_eq!(e, ["a.j:2: no argument for the format's %i"]);
 }
 
 #[test]
-fn what_is_made_is_where_the_call_is_and_its_arguments_where_they_are() {
-    let (l, _) = format_calls(&line("x = sprintf(\"%i\", count)"));
-    assert_eq!(l.text, "x = I2S(count)");
-    assert_eq!(l.origin(5).map(|(s, _)| s.col), Some(5));
-    // `count`: column 19 written.
-    assert_eq!(l.origin(9).map(|(s, _)| s.col), Some(19));
-}
-
-#[test]
-fn the_orders() {
-    let all: Vec<_> = orders().collect();
-    assert!(all.contains(&("smart", 851971, true)) && all.contains(&("stunned", 851973, false)), "{}", all.len());
-    let text = order();
-    assert!(text.contains("order_smart = 851971") && text.contains("<OrderId(\"smart\")> = 851971") && !text.contains("<OrderId(\"stunned\")>"));
-}
-
-/// Over the game's scripts (`War3.mpq/extract`, when there).
-#[test]
-#[ignore]
-fn over_the_game_s_scripts() {
-    let read = |n: &str| std::fs::read(format!("../War3.mpq/extract/Scripts/{n}")).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
-    let common = read("common.j").unwrap();
-    let blizzard = read("Blizzard.j").unwrap();
-    let ex = types_ex(&common, false);
-    let anti = antibj(&common, &blizzard);
-    println!("{ex}\n{}", anti.lines().count());
-    for l in anti.lines().filter(|l| !l.contains("bj_")).take(40) {
-        println!("{l}");
+fn the_other_files() {
+    let (t, e) = made("include \"cj_typesEX.j\"\ninclude \"cj_order.j\"\ninclude \"cj_antibj_base.j\"\nt = new timer\nu = new unit(p, 'hfoo')\nq = new player()\nIssueImmediateOrderById(u, OrderId(\"stop\"))\no = order_itemuse00\nr = bj_PI\nSetCameraFieldForPlayer(p, c, a, b)\n");
+    assert!(e.is_empty(), "{e:?}");
+    let t = t.join("\n");
+    for want in ["t = CreateTimer()", "u = CreateUnit(p,'hfoo',0,0,0)", "q = GetLocalPlayer()", "IssueImmediateOrderById(u, 851972)", "o = 852008", "r = 3.14159", "if GetLocalPlayer() == p then"] {
+        assert!(t.contains(want), "{want}:\n{t}");
     }
 }
