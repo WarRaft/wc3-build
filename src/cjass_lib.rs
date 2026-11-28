@@ -6,14 +6,14 @@
 //! string formatter ([`format`]), which `cj_print.j`'s macros make the
 //! text for.
 
-/// The library's files, as AdicHelper ships them.
-const FILES: [(&str, &[u8]); 7] = [
+/// The library's files, as AdicHelper ships them; `cj_antibj_base.j`
+/// left out ([`left_out`]).
+const FILES: [(&str, &[u8]); 6] = [
     ("cj_types.j", include_bytes!("cjass_lib/cj_types.j")),
     ("cj_types_priv.j", include_bytes!("cjass_lib/cj_types_priv.j")),
     ("cj_typesEX.j", include_bytes!("cjass_lib/cj_typesEX.j")),
     ("cj_typesEX_priv.j", include_bytes!("cjass_lib/cj_typesEX_priv.j")),
     ("cj_order.j", include_bytes!("cjass_lib/cj_order.j")),
-    ("cj_antibj_base.j", include_bytes!("cjass_lib/cj_antibj_base.j")),
     ("cj_print.j", include_bytes!("cjass_lib/cj_print.j")),
 ];
 
@@ -29,6 +29,15 @@ pub fn file(path: &str) -> Option<(String, String)> {
     // Windows-1251, its only letter past ASCII the headers' `©`.
     let text = bytes.iter().map(|&b| if b == 0xA9 { '©' } else { b as char }).collect();
     Some((format!("{PREFIX}{name}"), text))
+}
+
+/// Why the library hasn't AdicHelper's file `path`, when it's one it
+/// leaves out.
+pub fn left_out(path: &str) -> Option<&'static str> {
+    let base = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    base.eq_ignore_ascii_case("cj_antibj_base.j").then_some(
+        "cj_antibj_base.j isn't in the library: its replacements of Blizzard.j's names are written in, not read from the code, and wrong under a Blizzard.j of the project's own (a project may still have the file)",
+    )
 }
 
 use parser_rs::expand::{Line, Spelling};

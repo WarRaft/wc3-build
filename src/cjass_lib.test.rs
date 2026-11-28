@@ -18,7 +18,7 @@ fn made(text: &str) -> (Vec<String>, Vec<String>) {
 
 #[test]
 fn every_library_file_reads_clean() {
-    for f in ["cj_types.j", "cj_types_priv.j", "cj_typesEx.j", "cj_typesEX_priv.j", "cj_order.j", "cj_antibj_base.j", "cj_print.j"] {
+    for f in ["cj_types.j", "cj_types_priv.j", "cj_typesEx.j", "cj_typesEX_priv.j", "cj_order.j", "cj_print.j"] {
         let (_, e) = run(&format!("include \"{f}\"\n"));
         assert!(e.is_empty(), "{f}: {e:?}");
     }
@@ -58,10 +58,19 @@ fn a_format_wrong_is_said() {
 
 #[test]
 fn the_other_files() {
-    let (t, e) = made("include \"cj_typesEX.j\"\ninclude \"cj_order.j\"\ninclude \"cj_antibj_base.j\"\nt = new timer\nu = new unit(p, 'hfoo')\nq = new player()\nIssueImmediateOrderById(u, OrderId(\"stop\"))\no = order_itemuse00\nr = bj_PI\nSetCameraFieldForPlayer(p, c, a, b)\n");
+    let (t, e) = made("include \"cj_typesEX.j\"\ninclude \"cj_order.j\"\nt = new timer\nu = new unit(p, 'hfoo')\nq = new player()\nIssueImmediateOrderById(u, OrderId(\"stop\"))\no = order_itemuse00\n");
     assert!(e.is_empty(), "{e:?}");
     let t = t.join("\n");
-    for want in ["t = CreateTimer()", "u = CreateUnit(p,'hfoo',0,0,0)", "q = GetLocalPlayer()", "IssueImmediateOrderById(u, 851972)", "o = 852008", "r = 3.14159", "if GetLocalPlayer() == p then"] {
+    for want in ["t = CreateTimer()", "u = CreateUnit(p,'hfoo',0,0,0)", "q = GetLocalPlayer()", "IssueImmediateOrderById(u, 851972)", "o = 852008"] {
         assert!(t.contains(want), "{want}:\n{t}");
     }
+}
+
+/// `cj_antibj_base.j` isn't the library's: said why; the project's own is
+/// still read.
+#[test]
+fn antibj_left_out() {
+    let (_, e) = run("include \"cj_antibj_base.j\"\n");
+    assert_eq!(e.len(), 1);
+    assert!(e[0].starts_with("a.j:1: cj_antibj_base.j isn't in the library"), "{e:?}");
 }

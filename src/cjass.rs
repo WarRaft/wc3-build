@@ -286,7 +286,10 @@ impl Run<'_> {
                                     let e = self.made.map.expansion(Expansion { name: format!("include \"{path}\""), defined: Spelling::new(&name, 1, 1), used: at.clone(), parent });
                                     self.file(&name, &text, Some(e));
                                 }
-                                None => self.error(at, format!("include: no file \"{path}\"")),
+                                None => match crate::cjass_lib::left_out(&path).filter(|_| self.on("stdlib")) {
+                                    Some(why) => self.error(at, why.to_string()),
+                                    None => self.error(at, format!("include: no file \"{path}\"")),
+                                },
                             }
                         }
                         None => self.error(at, format!("include needs a quoted path: {path}")),
@@ -486,12 +489,7 @@ impl Run<'_> {
             match after.trim_start().strip_prefix('(').and_then(|p| p.find(')').map(|c| &p[..c])) {
                 Some(ps) => {
                     let list: Vec<String> = ps.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-                    let past = end + 2 + spaces + ps.len() + 2;
-                    // A `>` after them (`<A> (a, b)> = ...`): AdicHelper's
-                    // own `cj_antibj_base.j` has it twice, and its macros
-                    // stand; read as without it.
-                    let stray = r[past - 1..].trim_start().strip_prefix('>').map_or(0, |x| r[past - 1..].len() - x.len());
-                    (r[..end].to_string(), Some(list), skip + past + stray)
+                    (r[..end].to_string(), Some(list), skip + end + 2 + spaces + ps.len() + 2)
                 }
                 None => (r[..end].to_string(), None, skip + end + 2),
             }
