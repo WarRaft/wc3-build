@@ -61,6 +61,16 @@ pub struct Expanded {
     pub map: Mapped,
     /// Its `//! external`s, in order.
     pub externals: Vec<External>,
+    /// Its `//! loaddata`s, in order.
+    pub loads: Vec<Load>,
+}
+
+/// A `//! loaddata`: where it is, its path, its table's text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Load {
+    pub origin: Origin,
+    pub path: String,
+    pub slk: String,
 }
 
 /// An `//! external`'s or `//! externalblock`'s head (`[extension=x] NAME
@@ -276,12 +286,13 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
 
     // The macros, and each file without them (and without novjass).
     let mut macros: HashMap<String, Macro> = HashMap::new();
-    let mut loaded = 0;
     let mut kept: Vec<Vec<Line>> = Vec::new();
     let mut externals: Vec<Vec<External>> = Vec::new();
+    let mut loaded: Vec<Vec<Load>> = Vec::new();
     for (_, src, _) in &all {
         let mut own = Vec::new();
         let mut tools = Vec::new();
+        let mut loads = Vec::new();
         // An `//! inject` open: what it replaces, and its line.
         let mut injecting: Option<(String, usize)> = None;
         // A line made at the directive of line `src[at]` (said to be
@@ -420,23 +431,25 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
                 // `//! loaddata "path.slk"`: the table made a function setting
                 // its structs (`wcb__loaddata_<n>`), all on this line, which
                 // lowering runs after vJASS's initialization.
+                // `//! loaddata path`: the table noted, made a function once the
+                // code is read (`crate::loaddata`: the structs' types).
+                // The path in quotes or not, `\\` a `\` (JassHelper's `readpath`).
                 "loaddata" => {
                     let rest = d[word.len()..].trim();
-                    let Some(path) = rest.strip_prefix('"').and_then(|p| p.strip_suffix('"')) else {
-                        errors.push(error_at(&src[i], format!("`//! loaddata` needs a quoted path: {rest}")));
+                    let path = match rest.strip_prefix('"') {
+                        Some(r) => r.split('"').next().unwrap_or(r),
+                        None => rest,
+                    }
+                    .replace("\\\\", "\\");
+                    if path.is_empty() {
+                        errors.push(error_at(&src[i], "Incomplete loaddata command".into()));
                         continue;
-                    };
-                    let Some((_, slk)) = import(&spelled(&src[i]).file, path) else {
+                    }
+                    let Some((_, slk)) = import(&spelled(&src[i]).file, &path) else {
                         errors.push(error_at(&src[i], format!("`//! loaddata`: no file \"{path}\"")));
                         continue;
                     };
-                    match load_data(&slk, loaded) {
-                        Ok(lines) => {
-                            loaded += 1;
-                            own.extend(lines.into_iter().map(|l| made_at(&src[i], &l)));
-                        }
-                        Err(e) => errors.push(error_at(&src[i], format!("`//! loaddata \"{path}\"`: {e}"))),
-                    }
+                    loads.push(Load { origin: origin_of(&src[i]), path, slk });
                 }
                 // A tool run on the map built: the caller's.
                 "external" => match external_head(&d[word.len()..]) {
@@ -484,11 +497,12 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
         }
         kept.push(own);
         externals.push(tools);
+        loaded.push(loads);
     }
 
     // The macros run, in every file.
     let mut out = Vec::new();
-    for (((name, _, imported), own), externals) in all.iter().zip(kept).zip(externals) {
+    for ((((name, _, imported), own), externals), loads) in all.iter().zip(kept).zip(externals).zip(loaded) {
         let mut map = Mapped { expansions: imported.clone(), ..Mapped::default() };
         for line in own {
             let at = spelled(&line);
@@ -497,7 +511,7 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
         }
         // Each line's in the file given (an imported one's: the import's).
         let lines = (1..=map.lines).map(|l| map.written_line(l).map_or(0, |s| s.line)).collect();
-        out.push(Expanded { name: name.clone(), text: map.text.clone(), lines, map, externals });
+        out.push(Expanded { name: name.clone(), text: map.text.clone(), lines, map, externals, loads });
     }
     (out, errors)
 }
@@ -581,46 +595,6 @@ fn insert_imports(name: &str, text: &str, by: Option<usize>, zinc: bool, import:
 /// What a `//! loaddata` is made: `wcb__loaddata_<n>`, run after vJASS's
 /// initialization.
 pub const LOADDATA: &str = "wcb__loaddata_";
-
-/// The function JassHelper makes of an SLK table (`//! loaddata`, its
-/// `n`th): the struct named at (1, 1), the fields its first row names, and
-/// for each row after, `set s = S.getFromKey(<key>)` (the key in its first
-/// column) and `set s.<field> = <value>` for each value it has. Numbers
-/// and `true`/`false` as written, text as a JASS string.
-fn load_data(slk: &str, n: usize) -> Result<Vec<String>, String> {
-    let doc = slk_rs::parse(slk);
-    let table = slk_rs::Table::new(&doc);
-    let literal = |row: u32, col: u32| -> Option<String> {
-        match &table.get(row, col)?.value {
-            slk_rs::ast::Value::Number(v) => Some(v.clone()),
-            slk_rs::ast::Value::Bool(b) => Some(b.to_string()),
-            slk_rs::ast::Value::Str(t) | slk_rs::ast::Value::Text(t) => Some(format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))),
-            _ => None,
-        }
-    };
-    let ident = |t: &str| !t.is_empty() && t.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    let st = table.text(1, 1);
-    if !ident(&st) {
-        return Err(format!("its cell (1, 1) names no struct: {st:?}"));
-    }
-    let fields: Vec<(u32, String)> = (2..=table.cols()).map(|c| (c, table.text(1, c))).filter(|(_, f)| !f.is_empty()).collect();
-    if let Some((c, f)) = fields.iter().find(|(_, f)| !ident(f)) {
-        return Err(format!("its column {c} names no field: {f:?}"));
-    }
-    let s = format!("{LOADDATA}s");
-    let mut out = vec![format!("function {LOADDATA}{n} takes nothing returns nothing"), format!("local {st} {s}")];
-    for row in 2..=table.rows() {
-        let Some(key) = literal(row, 1) else { continue };
-        out.push(format!("set {s} = {st}.getFromKey({key})"));
-        for (col, field) in &fields {
-            if let Some(v) = literal(row, *col) {
-                out.push(format!("set {s}.{field} = {v}"));
-            }
-        }
-    }
-    out.push("endfunction".into());
-    Ok(out)
-}
 
 /// `line` (the file's `at`: what errors are said at), its `runtextmacro`
 /// run, into `map`; `parent` the expansion it's in.

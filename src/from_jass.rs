@@ -77,6 +77,30 @@ pub fn module_with_env(files: &[(Source, jass_rs::Dialect)], import: &crate::pre
             jass_rs::names::rename_overloads(p, &[&all]);
         }
     }
+    // `//! loaddata`'s functions: the structs' types now known.
+    let structs = crate::loaddata::structs(programs.iter().flatten().flatten());
+    let mut made: Vec<(crate::preprocess::Load, String)> = Vec::new();
+    for load in expanded.iter().flat_map(|e| e.loads.iter()) {
+        let name = format!("{}{}", crate::preprocess::LOADDATA, made.len());
+        match crate::loaddata::function(&name, &load.path, &load.slk, &structs) {
+            Ok(text) => made.push((load.clone(), text)),
+            Err(e) => errors.push(Error { origin: load.origin.clone(), message: format!("`//! loaddata \"{}\"`: {e}", load.path) }),
+        }
+    }
+    for (load, text) in &made {
+        let f = Source { name: &load.origin.file, text };
+        let mut one = Module::default();
+        let mut errs = Vec::new();
+        match jass_rs::parse_with(text, jass_rs::Dialect::VJass) {
+            Ok(p) => add(&mut one, &f, &p, &mut errs),
+            Err(err) => errs.push(Error { origin: load.origin.clone(), message: format!("`//! loaddata \"{}\"`: {}", load.path, err.message) }),
+        }
+        // All of it said at the `//! loaddata`.
+        one.map_lines(&|_| load.origin.line);
+        errs.iter_mut().for_each(|x| x.origin.line = load.origin.line);
+        errors.extend(errs);
+        m.append(one);
+    }
     for (k, e) in expanded.iter().enumerate() {
         let f = Source { name: &e.name, text: &e.text };
         let mut one = Module::default();
