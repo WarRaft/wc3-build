@@ -39,27 +39,30 @@ fn what_a_textmacro_cant_be() {
     );
 }
 
+/// `//! import`: JassHelper's text put in place, once however many times
+/// (`doImport`); in a library, the library's; a Zinc one between
+/// `//! zinc` and `//! endzinc`; each line where it's written.
 #[test]
-fn imports_once_each_as_files_of_their_own() {
-    let import = |from: &str, path: &str| -> Option<(String, String)> {
+fn an_import_is_its_text_in_place() {
+    let import = |_: &str, path: &str| -> Option<(String, String)> {
         match path {
             "lib.j" => Some(("lib.j".into(), "//! import \"a.j\"\nfunction L takes nothing returns nothing\nendfunction\n".into())),
-            "z" => Some(("z".into(), "library Z {}\n".into())),
-            // Imported back: a file given already, not again.
+            "z" => Some(("z".into(), "function Z() {}\n".into())),
             "a.j" => Some(("a.j".into(), String::new())),
-            _ => {
-                assert_eq!(from, "a.j");
-                None
-            }
+            _ => None,
         }
     };
-    let out = expand(&[("a.j", "//! import \"lib.j\"\n//! import zinc \"z\"\n//! import comment \"docs\"\n//! import \"lib.j\"\n")], &import).unwrap_or_else(|e| panic!("{e:?}"));
-    let names: Vec<(&str, Option<usize>)> = out.iter().map(|e| (e.name.as_str(), e.imported_by)).collect();
-    assert_eq!(names, vec![("a.j", None), ("lib.j", Some(0)), ("z.zn", Some(0))]);
-    assert_eq!(out[0].text, "");
-    assert_eq!(out[1].text, "function L takes nothing returns nothing\nendfunction\n");
+    let out = expand(&[("a.j", "library A\n//! import \"lib.j\"\nendlibrary\n//! import zinc \"z\"\n//! import comment \"docs\"\n//! import \"lib.j\"\n")], &import).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].text, "library A\nfunction L takes nothing returns nothing\nendfunction\nendlibrary\n//! zinc\nfunction Z() {}\n//! endzinc\n");
+    // `function L`: lib.j's line 2, said at the import (a.j:2).
+    assert_eq!(out[0].map.origin(2, 1).map(|(s, _)| (s.file, s.line)), Some(("lib.j".into(), 2)));
+    assert_eq!(out[0].lines, [1, 2, 2, 3, 4, 4, 4]);
     let e = expand(&[("a.j", "//! import \"nope\"\n")], &import).unwrap_err();
     assert_eq!(e[0].message, "`//! import`: no file \"nope\"");
+    // A given file imported by another: that one's, not read alone.
+    let out = expand(&[("b.j", "//! import \"lib.j\"\n"), ("lib.j", "function L takes nothing returns nothing\nendfunction\n")], &|_, p| (p == "lib.j").then(|| ("lib.j".to_string(), "function L takes nothing returns nothing\nendfunction\n".to_string()))).unwrap();
+    assert_eq!(out.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["b.j"]);
 }
 
 #[test]
@@ -125,8 +128,7 @@ fn imports_and_external_blocks_as_jasshelper_has_them() {
     let import = |_: &str, path: &str| Some((path.to_string(), String::new()));
     let a = "//! novjass\n//! import \"no.j\"\n//! endnovjass\n/* //! import \"no2.j\" */\n//! zinc\n//! import \"z\"\n//! endzinc\n//! externalblock T\n//! i one\ncode\n//! endexternalblock\n";
     let out = expand(&[("a.j", a)], &import).unwrap_or_else(|e| panic!("{e:?}"));
-    let names: Vec<&str> = out.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, ["a.j", "z.zn"]);
-    assert!(out[0].text.contains("code\n"), "{}", out[0].text);
+    assert_eq!(out.len(), 1);
+    assert!(out[0].text.contains("//! zinc\n//! endzinc\n") && !out[0].text.contains("no.j") && out[0].text.contains("code\n"), "{}", out[0].text);
     assert_eq!(out[0].externals[0].input.as_deref(), Some("one\n"));
 }

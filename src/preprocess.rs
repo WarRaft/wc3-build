@@ -2,11 +2,14 @@
 //! textmacro declared in one file is run in another), before any of it is
 //! read:
 //!
-//! - `//! import [vjass|zinc|comment] "path"`: the file named, once
-//!   however many times it's imported, as a file of its own (its order
-//!   doesn't matter: the build sorts what's declared); `zinc` read as Zinc
-//!   (a `.zn` name), `comment` not read at all. Where the path leads is
-//!   the caller's ([`Import`]).
+//! - `//! import [vjass|zinc|comment] "path"`: the file's text put in
+//!   its place, as JassHelper's `doImport` does (in a library, the
+//!   library's), once however many times it's imported, each line where
+//!   it's written (an expansion `import "path"`); a Zinc one between
+//!   `//! zinc` and `//! endzinc` (a vJASS one in Zinc the other way
+//!   round); `comment` not read at all; a given file another imports is
+//!   that one's, not read alone. Where the path leads is the caller's
+//!   ([`Import`]).
 //! - `//! textmacro NAME [takes a, b]` ... `//! endtextmacro`: a macro, its
 //!   lines left out where they're written; `textmacro_once`: one that may
 //!   be declared again (the first is kept). Two of a name are an error.
@@ -34,7 +37,7 @@
 //! `runtextmacro` (the outermost) that put it there; so what's said of
 //! the code is said of the lines written.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use parser_rs::expand::{Expansion, Line, Mapped, Spelling};
 
@@ -56,9 +59,6 @@ pub struct Expanded {
     /// Where each piece of `text` is written and the expansions that made
     /// it (`parser_rs::expand`).
     pub map: Mapped,
-    /// The index of the file it was imported by (`None`: given, not
-    /// imported), for its dialect.
-    pub imported_by: Option<usize>,
     /// Its `//! external`s, in order.
     pub externals: Vec<External>,
 }
@@ -246,38 +246,32 @@ pub fn expand(files: &[(&str, &str)], import: &Import) -> Result<Vec<Expanded>, 
 /// what's wrong (the editor reads code being written through it).
 pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>, Vec<Error>) {
     let mut errors = Vec::new();
-    let error = |file: &str, line: usize, message: String| Error { origin: Origin { file: file.into(), line }, message };
 
-    // The files and what they import, each once.
-    let mut all: Vec<(String, String, Option<usize>)> = files.iter().map(|(n, t)| (n.to_string(), t.to_string(), None)).collect();
-    let mut seen: std::collections::HashSet<String> = all.iter().map(|(n, _, _)| n.clone()).collect();
-    let mut k = 0;
-    while k < all.len() {
-        let (name, text) = (all[k].0.clone(), all[k].1.clone());
-        for (i, kind, path) in imports(&text, name.to_ascii_lowercase().ends_with(".zn")) {
-            let path = match path {
-                Ok(p) => p,
-                Err(rest) => {
-                    errors.push(error(&name, i, format!("`//! import` needs a quoted path: {rest}")));
-                    continue;
-                }
-            };
-            if kind == "comment" {
-                continue;
-            }
-            let i = i - 1;
-            match import(&name, &path) {
-                Some((found, text)) => {
-                    // Zinc's by its name: a file read as Zinc ends `.zn`.
-                    let found = if kind == "zinc" && !found.to_ascii_lowercase().ends_with(".zn") { format!("{found}.zn") } else { found };
-                    if seen.insert(found.clone()) {
-                        all.push((found, text, Some(k)));
-                    }
-                }
-                None => errors.push(error(&name, i + 1, format!("`//! import`: no file \"{path}\""))),
+    // Each file with what it imports put in its place, as JassHelper's
+    // `doImport` does: a file imported once however many times (a given
+    // file imported by another given file is the importing one's, not
+    // read alone); in `//! zinc` a vJASS one between `//! endzinc` and
+    // `//! zinc`, and a Zinc one in vJASS between `//! zinc` and
+    // `//! endzinc`.
+    let given: HashSet<String> = files.iter().map(|(n, _)| n.to_string()).collect();
+    let mut imported_given: HashSet<String> = HashSet::new();
+    for (name, text) in files {
+        for (_, kind, path) in imports(text, false) {
+            if let (Ok(p), true) = (path, kind != "comment")
+                && let Some((found, _)) = import(name, &p).filter(|(f, _)| given.contains(f) && f != name)
+            {
+                imported_given.insert(found);
             }
         }
-        k += 1;
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut all: Vec<(String, Vec<Line>, Vec<Expansion>)> = Vec::new();
+    for (name, text) in files.iter().filter(|(n, _)| !imported_given.contains(*n)) {
+        let mut lines = Vec::new();
+        let mut expansions = Vec::new();
+        let zn = name.to_ascii_lowercase().ends_with(".zn");
+        insert_imports(name, text, None, zn, import, &mut seen, &mut lines, &mut expansions, &mut errors);
+        all.push((name.to_string(), lines, expansions));
     }
 
     // The macros, and each file without them (and without novjass).
@@ -285,22 +279,23 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
     let mut loaded = 0;
     let mut kept: Vec<Vec<Line>> = Vec::new();
     let mut externals: Vec<Vec<External>> = Vec::new();
-    for (name, text, _) in &all {
+    for (_, src, _) in &all {
         let mut own = Vec::new();
         let mut tools = Vec::new();
         // An `//! inject` open: what it replaces, and its line.
         let mut injecting: Option<(String, usize)> = None;
-        // A line of the file as written, or one made at the directive of
-        // line `at` (said to be written there).
-        let written = |text: &str, at: usize| Line::written(text, Spelling::new(name, at, 1), None);
+        // A line made at the directive of line `src[at]` (said to be
+        // written there, in its expansion).
+        let made_at = |at: &Line, text: &str| Line::written(text, spelled(at), at.pieces.first().and_then(|p| p.3));
+        let texts: Vec<String> = src.iter().map(|l| l.text.clone()).collect();
         // A directive is looked for with the comments out.
-        let seen: Vec<String> = uncommented(text);
-        let mut lines = parser_rs::lines::lines(&text).enumerate();
+        let seen: Vec<String> = uncommented(&texts.join("\n"));
+        let mut lines = texts.iter().map(String::as_str).enumerate();
         // An `//! inject main`'s `//! dovjassinit` found.
         let mut init_done = false;
         while let Some((i, line)) = lines.next() {
             let Some(d) = directive(&seen[i]) else {
-                own.push(written(line, i + 1));
+                own.push(src[i].clone());
                 continue;
             };
             let word = d.split_whitespace().next().unwrap_or("");
@@ -315,20 +310,20 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
                                 Some(p) => {
                                     let ps: Vec<String> = p.split([',', ' ', '\t']).filter(|s| !s.is_empty()).map(String::from).collect();
                                     if ps.is_empty() {
-                                        errors.push(error(name, i + 1, format!("`//! textmacro {n}`: its parameters expected after `takes`")));
+                                        errors.push(error_at(&src[i], format!("`//! textmacro {n}`: its parameters expected after `takes`")));
                                     }
                                     let ident = |s: &str| s.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
                                     for (k, p) in ps.iter().enumerate() {
                                         if !ident(p) {
-                                            errors.push(error(name, i + 1, format!("`//! textmacro {n}`: {p} isn't a parameter's name")));
+                                            errors.push(error_at(&src[i], format!("`//! textmacro {n}`: {p} isn't a parameter's name")));
                                         } else if ps[..k].contains(p) {
-                                            errors.push(error(name, i + 1, format!("`//! textmacro {n}`: the parameter {p} twice")));
+                                            errors.push(error_at(&src[i], format!("`//! textmacro {n}`: the parameter {p} twice")));
                                         }
                                     }
                                     (n, ps)
                                 }
                                 None => {
-                                    errors.push(error(name, i + 1, format!("`//! textmacro {n}`: `takes` expected before `{rest}`")));
+                                    errors.push(error_at(&src[i], format!("`//! textmacro {n}`: `takes` expected before `{rest}`")));
                                     (n, Vec::new())
                                 }
                             }
@@ -337,37 +332,37 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
                     };
                     let mut body = Vec::new();
                     let mut closed = false;
-                    for (j, l) in lines.by_ref() {
+                    for (j, _) in lines.by_ref() {
                         match directive(&seen[j]).and_then(|d| d.split_whitespace().next()) {
                             Some("endtextmacro") => {
                                 closed = true;
                                 break;
                             }
-                            Some("textmacro" | "textmacro_once") => errors.push(error(name, j + 1, format!("a textmacro in the textmacro {mname} (line {}): textmacros don't nest", i + 1))),
+                            Some("textmacro" | "textmacro_once") => errors.push(error_at(&src[j], format!("a textmacro in the textmacro {mname} (line {}): textmacros don't nest", i + 1))),
                             // JassHelper's: "runtextmacro inside a textmacro is not allowed".
-                            Some("runtextmacro") => errors.push(error(name, j + 1, format!("a runtextmacro in the textmacro {mname} (line {}): JassHelper runs none there", i + 1))),
+                            Some("runtextmacro") => errors.push(error_at(&src[j], format!("a runtextmacro in the textmacro {mname} (line {}): JassHelper runs none there", i + 1))),
                             _ => {}
                         }
-                        body.push(written(l, j + 1));
+                        body.push(src[j].clone());
                     }
                     if !closed {
-                        errors.push(error(name, i + 1, format!("`//! textmacro {mname}` has no `//! endtextmacro`")));
+                        errors.push(error_at(&src[i], format!("`//! textmacro {mname}` has no `//! endtextmacro`")));
                     }
                     if mname.is_empty() {
-                        errors.push(error(name, i + 1, "`//! textmacro` needs a name".into()));
+                        errors.push(error_at(&src[i], "`//! textmacro` needs a name".into()));
                         continue;
                     }
                     let once = word == "textmacro_once";
                     match macros.get(mname) {
                         // `textmacro_once`: none when there's one of the name.
                         Some(_) if once => {}
-                        Some(m) => errors.push(error(name, i + 1, format!("textmacro {mname} is declared already ({}:{})", m.origin.file, m.origin.line))),
+                        Some(m) => errors.push(error_at(&src[i], format!("textmacro {mname} is declared already ({}:{})", m.origin.file, m.origin.line))),
                         None => {
-                            macros.insert(mname.to_string(), Macro { params, body, origin: Origin { file: name.clone(), line: i + 1 } });
+                            macros.insert(mname.to_string(), Macro { params, body, origin: origin_of(&src[i]) });
                         }
                     }
                 }
-                "endtextmacro" => errors.push(error(name, i + 1, "`//! endtextmacro` without its `//! textmacro`".into())),
+                "endtextmacro" => errors.push(error_at(&src[i], "`//! endtextmacro` without its `//! textmacro`".into())),
                 // Nested: each `novjass` its `endnovjass`.
                 "novjass" => {
                     let mut depth = 1;
@@ -382,10 +377,10 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
                         }
                     }
                     if depth > 0 {
-                        errors.push(error(name, i + 1, "`//! novjass` has no `//! endnovjass`".into()));
+                        errors.push(error_at(&src[i], "`//! novjass` has no `//! endnovjass`".into()));
                     }
                 }
-                "endnovjass" => errors.push(error(name, i + 1, "`//! endnovjass` without its `//! novjass`".into())),
+                "endnovjass" => errors.push(error_at(&src[i], "`//! endnovjass` without its `//! novjass`".into())),
                 // `//! inject main` ... `//! endinject`: a function of its own,
                 // line for line, which replaces the map's `main` (`config`)
                 // when the code is lowered (`lower`); `//! dovjassinit` in
@@ -393,61 +388,61 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
                 "inject" => {
                     let what = d[word.len()..].trim();
                     if !matches!(what, "main" | "config") {
-                        errors.push(error(name, i + 1, format!("`//! inject {what}`: main or config")));
+                        errors.push(error_at(&src[i], format!("`//! inject {what}`: main or config")));
                     } else if let Some((_, at)) = &injecting {
-                        errors.push(error(name, i + 1, format!("`//! inject` in the `//! inject` of line {at}")));
+                        errors.push(error_at(&src[i], format!("`//! inject` in the `//! inject` of line {}", spelled(&src[*at]).line)));
                     } else {
-                        own.push(written(&format!("function {INJECT}{what} takes nothing returns nothing"), i + 1));
-                        injecting = Some((what.to_string(), i + 1));
+                        own.push(made_at(&src[i], &format!("function {INJECT}{what} takes nothing returns nothing")));
+                        injecting = Some((what.to_string(), i));
                         init_done = false;
                     }
                 }
                 "endinject" => match injecting.take() {
                     // `main`'s needs its `//! dovjassinit` (JassHelper: "a well placed //! dovjassinit is required").
                     Some((what, at)) if what == "main" && !init_done => {
-                        errors.push(error(name, at, "`//! inject main` needs its `//! dovjassinit`, where vJASS's initialization goes".into()));
-                        own.push(written("endfunction", i + 1));
+                        errors.push(error_at(&src[at], "`//! inject main` needs its `//! dovjassinit`, where vJASS's initialization goes".into()));
+                        own.push(made_at(&src[i], "endfunction"));
                     }
-                    Some(_) => own.push(written("endfunction", i + 1)),
-                    None => errors.push(error(name, i + 1, "`//! endinject` without its `//! inject`".into())),
+                    Some(_) => own.push(made_at(&src[i], "endfunction")),
+                    None => errors.push(error_at(&src[i], "`//! endinject` without its `//! inject`".into())),
                 },
                 "dovjassinit" => match &injecting {
                     Some((what, _)) if what == "main" && !init_done => {
                         init_done = true;
-                        own.push(written(&format!("call {DOVJASSINIT}()"), i + 1));
+                        own.push(made_at(&src[i], &format!("call {DOVJASSINIT}()")));
                     }
-                    Some((what, _)) if what == "main" => errors.push(error(name, i + 1, "a second `//! dovjassinit` in the `//! inject main`".into())),
-                    _ => errors.push(error(name, i + 1, "`//! dovjassinit` is for an `//! inject main` only".into())),
+                    Some((what, _)) if what == "main" => errors.push(error_at(&src[i], "a second `//! dovjassinit` in the `//! inject main`".into())),
+                    _ => errors.push(error_at(&src[i], "`//! dovjassinit` is for an `//! inject main` only".into())),
                 },
                 // JassHelper's own, or gone from it.
-                "initstructs" => errors.push(error(name, i + 1, "`//! initstructs` is JassHelper's own, not for code".into())),
-                "library" | "library_once" | "scope" | "endscope" | "endlibrary" => errors.push(error(name, i + 1, format!("`//! {word}` is JassHelper's old syntax: `{word}` without the `//!`"))),
+                "initstructs" => errors.push(error_at(&src[i], "`//! initstructs` is JassHelper's own, not for code".into())),
+                "library" | "library_once" | "scope" | "endscope" | "endlibrary" => errors.push(error_at(&src[i], format!("`//! {word}` is JassHelper's old syntax: `{word}` without the `//!`"))),
                 // `//! loaddata "path.slk"`: the table made a function setting
                 // its structs (`wcb__loaddata_<n>`), all on this line, which
                 // lowering runs after vJASS's initialization.
                 "loaddata" => {
                     let rest = d[word.len()..].trim();
                     let Some(path) = rest.strip_prefix('"').and_then(|p| p.strip_suffix('"')) else {
-                        errors.push(error(name, i + 1, format!("`//! loaddata` needs a quoted path: {rest}")));
+                        errors.push(error_at(&src[i], format!("`//! loaddata` needs a quoted path: {rest}")));
                         continue;
                     };
-                    let Some((_, slk)) = import(name, path) else {
-                        errors.push(error(name, i + 1, format!("`//! loaddata`: no file \"{path}\"")));
+                    let Some((_, slk)) = import(&spelled(&src[i]).file, path) else {
+                        errors.push(error_at(&src[i], format!("`//! loaddata`: no file \"{path}\"")));
                         continue;
                     };
                     match load_data(&slk, loaded) {
                         Ok(lines) => {
                             loaded += 1;
-                            own.extend(lines.into_iter().map(|l| written(&l, i + 1)));
+                            own.extend(lines.into_iter().map(|l| made_at(&src[i], &l)));
                         }
-                        Err(e) => errors.push(error(name, i + 1, format!("`//! loaddata \"{path}\"`: {e}"))),
+                        Err(e) => errors.push(error_at(&src[i], format!("`//! loaddata \"{path}\"`: {e}"))),
                     }
                 }
                 // A tool run on the map built: the caller's.
                 "external" => match external_head(&d[word.len()..]) {
-                    Some((None, tool, args)) => tools.push(External { tool, args, input: None, extension: None, origin: Origin { file: name.clone(), line: i + 1 } }),
-                    Some((Some(_), _, _)) => errors.push(error(name, i + 1, "`extension=` is an `//! externalblock`'s".into())),
-                    None => errors.push(error(name, i + 1, "`//! external` needs a tool's name".into())),
+                    Some((None, tool, args)) => tools.push(External { tool, args, input: None, extension: None, origin: origin_of(&src[i]) }),
+                    Some((Some(_), _, _)) => errors.push(error_at(&src[i], "`extension=` is an `//! externalblock`'s".into())),
+                    None => errors.push(error_at(&src[i], "`//! external` needs a tool's name".into())),
                 },
                 "externalblock" => {
                     let head = external_head(&d[word.len()..]);
@@ -467,25 +462,25 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
                                 input.push('\n');
                             }
                             // The block's other lines: code, as JassHelper keeps them.
-                            _ => own.push(written(l, j + 1)),
+                            _ => own.push(src[j].clone()),
                         }
                     }
                     if !closed {
-                        errors.push(error(name, i + 1, "`//! externalblock` has no `//! endexternalblock`".into()));
+                        errors.push(error_at(&src[i], "`//! externalblock` has no `//! endexternalblock`".into()));
                     }
                     match head {
-                        Some((extension, tool, args)) => tools.push(External { tool, args, input: Some(input), extension, origin: Origin { file: name.clone(), line: i + 1 } }),
-                        None => errors.push(error(name, i + 1, "`//! externalblock` needs a tool's name".into())),
+                        Some((extension, tool, args)) => tools.push(External { tool, args, input: Some(input), extension, origin: origin_of(&src[i]) }),
+                        None => errors.push(error_at(&src[i], "`//! externalblock` needs a tool's name".into())),
                     }
                 }
-                "endexternalblock" => errors.push(error(name, i + 1, "`//! endexternalblock` without its `//! externalblock`".into())),
+                "endexternalblock" => errors.push(error_at(&src[i], "`//! endexternalblock` without its `//! externalblock`".into())),
                 // Read already.
                 "import" => {}
-                _ => own.push(written(line, i + 1)),
+                _ => own.push(made_at(&src[i], line)),
             }
         }
         if let Some((what, at)) = injecting {
-            errors.push(error(name, at, format!("`//! inject {what}` has no `//! endinject`")));
+            errors.push(error_at(&src[at], format!("`//! inject {what}` has no `//! endinject`")));
         }
         kept.push(own);
         externals.push(tools);
@@ -493,16 +488,94 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
 
     // The macros run, in every file.
     let mut out = Vec::new();
-    for (((name, _, by), own), externals) in all.iter().zip(kept).zip(externals) {
-        let mut map = Mapped::default();
+    for (((name, _, imported), own), externals) in all.iter().zip(kept).zip(externals) {
+        let mut map = Mapped { expansions: imported.clone(), ..Mapped::default() };
         for line in own {
-            let at = line.pieces.first().map_or(0, |(_, _, s, _)| s.line);
-            run(&line, at, name, &macros, None, &mut map, &mut errors);
+            let at = spelled(&line);
+            let parent = line.pieces.first().and_then(|p| p.3);
+            run(&line, at.line, &at.file, &macros, parent, &mut map, &mut errors);
         }
+        // Each line's in the file given (an imported one's: the import's).
         let lines = (1..=map.lines).map(|l| map.written_line(l).map_or(0, |s| s.line)).collect();
-        out.push(Expanded { name: name.clone(), text: map.text.clone(), lines, map, imported_by: *by, externals });
+        out.push(Expanded { name: name.clone(), text: map.text.clone(), lines, map, externals });
     }
     (out, errors)
+}
+
+/// Where `line` is written: its first character's place (an empty
+/// line's, its piece of none).
+fn spelled(line: &Line) -> Spelling {
+    line.origin(1).map(|(s, _)| s).or_else(|| line.pieces.first().map(|p| p.2.clone())).unwrap_or_else(|| Spelling::new("", 0, 1))
+}
+
+fn origin_of(line: &Line) -> Origin {
+    let s = spelled(line);
+    Origin { file: s.file, line: s.line }
+}
+
+fn error_at(line: &Line, message: String) -> Error {
+    Error { origin: origin_of(line), message }
+}
+
+/// The lines of the file `name` (`text`), put in by the import expansion
+/// `by` (`None`: given), each `//! import` its file's lines in its place
+/// (once each, `seen`); `zinc` whether it's read as Zinc where it starts.
+#[allow(clippy::too_many_arguments)]
+fn insert_imports(name: &str, text: &str, by: Option<usize>, zinc: bool, import: &Import, seen: &mut HashSet<String>, out: &mut Vec<Line>, expansions: &mut Vec<Expansion>, errors: &mut Vec<Error>) {
+    // A Zinc file given imports nothing (JassHelper's `ZINC_MODE`).
+    let found: HashMap<usize, (&'static str, Result<String, String>)> = if name.to_ascii_lowercase().ends_with(".zn") && by.is_none() {
+        HashMap::new()
+    } else {
+        imports(text, zinc).into_iter().map(|(i, k, p)| (i, (k, p))).collect()
+    };
+    let mut in_zinc = zinc;
+    let vis = uncommented(text);
+    for (i, line) in parser_rs::lines::lines(text).enumerate() {
+        let at = Spelling::new(name, i + 1, 1);
+        match directive(&vis[i]).and_then(|d| d.split_whitespace().next()) {
+            Some("zinc") => in_zinc = true,
+            Some("endzinc") => in_zinc = false,
+            _ => {}
+        }
+        let Some((kind, path)) = found.get(&(i + 1)) else {
+            out.push(Line::written(line, at, by));
+            continue;
+        };
+        let error = |message: String| Error { origin: Origin { file: name.into(), line: i + 1 }, message };
+        let path = match path {
+            Ok(p) => p,
+            Err(rest) => {
+                errors.push(error(format!("`//! import` needs a quoted path: {rest}")));
+                continue;
+            }
+        };
+        if *kind == "comment" {
+            continue;
+        }
+        let Some((file, imported)) = import(name, path) else {
+            errors.push(error(format!("`//! import`: no file \"{path}\"")));
+            continue;
+        };
+        // Once: imported again, nothing (JassHelper's "IGNORE DOUBLE IMPORT").
+        if !seen.insert(file.clone()) {
+            continue;
+        }
+        let e = expansions.len();
+        expansions.push(Expansion { name: format!("import \"{path}\""), defined: Spelling::new(&file, 1, 1), used: at.clone(), parent: by });
+        let as_zinc = *kind == "zinc";
+        let (open, close) = match (in_zinc, as_zinc) {
+            (true, false) => (Some("//! endzinc"), Some("//! zinc")),
+            (false, true) => (Some("//! zinc"), Some("//! endzinc")),
+            _ => (None, None),
+        };
+        if let Some(o) = open {
+            out.push(Line::written(o, at.clone(), Some(e)));
+        }
+        insert_imports(&file, &imported, Some(e), as_zinc, import, seen, out, expansions, errors);
+        if let Some(c) = close {
+            out.push(Line::written(c, at.clone(), Some(e)));
+        }
+    }
 }
 
 /// What a `//! loaddata` is made: `wcb__loaddata_<n>`, run after vJASS's

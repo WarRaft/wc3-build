@@ -58,14 +58,8 @@ pub fn module_with_env(files: &[(Source, jass_rs::Dialect)], import: &crate::pre
     let mut m = Module::default();
     let mut errors = Vec::new();
     // Every file read first: overloads are known across files.
-    let dialect_of = |k: usize| {
-        // An imported file: the dialect of the file it came from at first.
-        let mut root = k;
-        while let Some(by) = expanded[root].imported_by {
-            root = by;
-        }
-        files.get(root).map_or(jass_rs::Dialect::VJass, |(_, d)| *d)
-    };
+    // Each its own dialect (what it imports is in it, JassHelper's text).
+    let dialect_of = |k: usize| files.iter().find(|(f, _)| f.name == expanded[k].name).map_or(jass_rs::Dialect::VJass, |(_, d)| *d);
     let mut programs: Vec<Option<Result<jass_rs::ast::Program, jass_rs::ParseError>>> = expanded
         .iter()
         .enumerate()
