@@ -304,7 +304,8 @@ impl Run<'_> {
                 self.error(at, message);
                 continue;
             }
-            if self.on("enum") && (word("enum").is_some()) {
+            // `enum`, `enum{`, `enum(name)` (AdicHelper's: no space needed).
+            if self.on("enum") && text.strip_prefix("enum").is_some_and(|r| r.is_empty() || r.starts_with(|c: char| c.is_whitespace() || c == '{' || c == '(')) {
                 i = self.enumeration(lines, i - 1);
                 continue;
             }

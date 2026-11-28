@@ -84,3 +84,30 @@ fn several_arrays_in_one_declaration() {
     let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
     assert_eq!(text, ["string array a", "string array b"]);
 }
+
+/// `type name[]`: an array (AdicHelper's, as a map it saved has it).
+#[test]
+fn arrays_as_c_declares_them() {
+    let lines: Vec<Line> = ["unit Hero[]", "    private integer a[], b", "integer array c[10]", "set d[] = 1", "local real e[ ] // x"].iter().enumerate().map(|(i, l)| Line::written(l, Spelling::new("a.j", i + 1, 1), None)).collect();
+    let (out, _) = translate(lines, &|_| true);
+    let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, ["unit array Hero", "    private integer array a", "    private integer b", "integer array c[10]", "set d[] = 1", "local real array e // x"]);
+}
+
+/// An element's increment: `a[i]++`, `++a[i]`.
+#[test]
+fn an_element_s_increment() {
+    let lines: Vec<Line> = ["    statistics_int[ 0 ]++", "x = ++a[i + 1] * 2"].iter().enumerate().map(|(i, l)| Line::written(l, Spelling::new("a.j", i + 1, 1), None)).collect();
+    let (out, _) = translate(lines, &|_| true);
+    let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, ["    set statistics_int[ 0 ] = statistics_int[ 0 ] + 1", "set a[i + 1] = a[i + 1] + 1", "x = a[i + 1] * 2"]);
+}
+
+/// `if c` without `then` (nor a brace): with it.
+#[test]
+fn then_left_out_is_put_in() {
+    let lines: Vec<Line> = ["if a > b // c", "    x = 1", "elseif a < 0", "endif", "static if DEBUG then", "endif", "if a /* or b */then", "endif", "if f(x)then", "endif", "if(x)", "endif"].iter().enumerate().map(|(i, l)| Line::written(l, Spelling::new("a.j", i + 1, 1), None)).collect();
+    let (out, _) = translate(lines, &|_| true);
+    let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, ["if a > b then // c", "    x = 1", "elseif a < 0 then", "endif", "static if DEBUG then", "endif", "if a /* or b */then", "endif", "if f(x)then", "endif", "if(x)", "endif"]);
+}

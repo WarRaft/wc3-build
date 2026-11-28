@@ -483,12 +483,54 @@ fn statement(line: &Line, feature: &dyn Fn(&str) -> bool, out: &mut Vec<Line>) {
     if feature("assignment") {
         line = assignment(&line);
     }
+    if feature("blocks") {
+        line = then_left_out(&line);
+    }
     if feature("declarations") {
-        out.extend(declarations(&line));
+        out.extend(declarations(&line).iter().map(c_array));
     } else {
         out.push(line);
     }
     out.extend(after);
+}
+
+/// `if c` (`elseif c`, `static if c`) on a line of its own without
+/// `then`: with it, before a comment, as AdicHelper writes it (a map it
+/// saved has 288 of them, its `war3map.j` each with `then`).
+fn then_left_out(line: &Line) -> Line {
+    let chars: Vec<char> = line.text.chars().collect();
+    let code = code_end(&chars);
+    // Its words, a `/* */` comment in it a space.
+    let mut visible = String::new();
+    let mut k = 0;
+    while k < code {
+        if chars[k] == '/' && chars.get(k + 1) == Some(&'*') {
+            match (k + 2..code.saturating_sub(1)).find(|&j| chars[j] == '*' && chars[j + 1] == '/') {
+                Some(j) => {
+                    visible.push(' ');
+                    k = j + 2;
+                    continue;
+                }
+                None => return line.clone(),
+            }
+        }
+        visible.push(chars[k]);
+        k += 1;
+    }
+    let words: Vec<String> = visible.split_whitespace().map(String::from).collect();
+    let head = if words.first().is_some_and(|w| w == "static") { words.get(1) } else { words.first() };
+    // `then` at its end, whatever's before it (`f(x)then`).
+    let v = visible.trim_end();
+    let ends_then = v.strip_suffix("then").is_some_and(|b| !b.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
+    let head = head.map(|w| w.split('(').next().unwrap_or(w));
+    if !head.is_some_and(|w| w == "if" || w == "elseif") || words.len() < 2 || ends_then {
+        return line.clone();
+    }
+    let end = chars[..code].iter().rposition(|c| !c.is_whitespace()).map_or(0, |k| k + 1);
+    let mut out = part(line, 1, end + 1);
+    out.push(" then", where_of(line), None);
+    out.push_part(line, end + 1, chars.len() + 1);
+    out
 }
 
 /// `x *= v` as `x = x * (v)`, `/=` likewise (`set` kept as written).
@@ -585,8 +627,33 @@ fn increments(line: &Line) -> (Line, Vec<Line>, Vec<Line>) {
         }
         if (c == '+' || c == '-') && chars[i + 1] == c {
             let op = c;
-            // Postfix: a name right before it.
+            // Postfix: a name right before it, or an element (`a[i]++`,
+            // its index read twice, as `+=`'s).
             let mut s = i;
+            while s > 0 && chars[s - 1] == ']' {
+                let mut depth = 0;
+                let mut k = s;
+                while k > 0 {
+                    k -= 1;
+                    match chars[k] {
+                        ']' => depth += 1,
+                        '[' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if depth != 0 {
+                    break;
+                }
+                s = k;
+                while s > 0 && chars[s - 1] == ' ' {
+                    s -= 1;
+                }
+            }
             while s > 0 && name_char(chars[s - 1]) {
                 s -= 1;
             }
@@ -603,6 +670,27 @@ fn increments(line: &Line) -> (Line, Vec<Line>, Vec<Line>) {
             while e < chars.len() && name_char(chars[e]) {
                 e += 1;
             }
+            // `++a[i]`: its element.
+            if e > i + 2 && chars.get(e) == Some(&'[') {
+                let mut depth = 0;
+                let mut k = e;
+                while k < chars.len() {
+                    match chars[k] {
+                        '[' => depth += 1,
+                        ']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                if depth == 0 && k < chars.len() {
+                    e = k + 1;
+                }
+            }
             if e > i + 2 && (chars[i + 2].is_ascii_alphabetic() || chars[i + 2] == '_' || chars[i + 2] == '.') {
                 let name = part(line, i + 3, e + 1);
                 out.push_part(line, from, i + 1);
@@ -617,7 +705,9 @@ fn increments(line: &Line) -> (Line, Vec<Line>, Vec<Line>) {
     out.push_part(line, from, chars.len() + 1);
     // `a++` alone: its set is the statement.
     let rest = out.text.trim();
-    if before.len() + after.len() == 1 && rest.chars().all(name_char) && !rest.is_empty() {
+    let operand = |l: &Line| l.text.strip_prefix("set ").and_then(|t| t.split(" = ").next()).map(str::to_string);
+    let alone = before.first().or(after.first()).and_then(operand).is_some_and(|o| o == rest);
+    if before.len() + after.len() == 1 && !rest.is_empty() && alone {
         let only = before.pop().or_else(|| after.pop()).expect("one");
         let mut l = Line::default();
         let lead = line.text.chars().take_while(|c| c.is_whitespace()).count();
@@ -626,6 +716,37 @@ fn increments(line: &Line) -> (Line, Vec<Line>, Vec<Line>) {
         return (l, Vec::new(), Vec::new());
     }
     (out, before, after)
+}
+
+/// `[modifiers] type name[]`: `type array name`, as an AdicHelper newer
+/// than 1.4.1.5 (its source) writes it (a map it saved: `unit Hero[]` made `unit array
+/// Hero`); a size in the brackets is vJASS's, left as it is.
+fn c_array(line: &Line) -> Line {
+    let chars: Vec<char> = line.text.chars().collect();
+    let code = code_end(&chars);
+    let end = chars[..code].iter().rposition(|c| !c.is_whitespace()).map_or(0, |k| k + 1);
+    if end < 2 || chars[end - 1] != ']' {
+        return line.clone();
+    }
+    let Some(open) = chars[..end - 1].iter().rposition(|c| *c == '[') else { return line.clone() };
+    if chars[open + 1..end - 1].iter().any(|c| !c.is_whitespace()) {
+        return line.clone();
+    }
+    let name_end = chars[..open].iter().rposition(|c| !c.is_whitespace()).map_or(0, |k| k + 1);
+    let ident = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
+    let name_start = chars[..name_end].iter().rposition(|c| !ident(c)).map_or(0, |k| k + 1);
+    let words: Vec<String> = chars[..name_start].iter().collect::<String>().split_whitespace().map(String::from).collect();
+    let lead = words.iter().take_while(|w| matches!(w.as_str(), "local" | "constant" | "private" | "public" | "static" | "readonly")).count();
+    // One type before the name, nothing else (`set a[] = ...` isn't one).
+    if name_start == name_end || words.len() != lead + 1 || STATEMENTS.contains(&words[lead].as_str()) || !words[lead].chars().all(|c| ident(&c)) {
+        return line.clone();
+    }
+    let at = where_of(line);
+    let mut out = part(line, 1, name_start + 1);
+    out.push("array ", at, None);
+    out.push_part(line, name_start + 1, name_end + 1);
+    out.push_part(line, end + 1, chars.len() + 1);
+    out
 }
 
 /// `[local|constant] type [array] a = 1, b, c`: a declaration a name.

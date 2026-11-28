@@ -143,3 +143,12 @@ fn private_macros_of_a_scope() {
     let said: Vec<&str> = t.lines().filter(|l| l.contains("BJDebugMsg")).map(str::trim).collect();
     assert_eq!(said, ["BJDebugMsg(\"X\")", "BJDebugMsg(\"A\")", "BJDebugMsg(\"B\")", "BJDebugMsg(\"X\")"]);
 }
+
+/// `enum{ ... }`, no space before the brace, as a map saved with
+/// AdicHelper has it.
+#[test]
+fn an_enum_without_a_space() {
+    let (t, e) = run("enum{ NONE, SALVAGING, BATTLE }\nset x = BATTLE\n");
+    assert!(e.is_empty(), "{e:?}");
+    assert!(t.contains("set x = 2"), "{t}");
+}

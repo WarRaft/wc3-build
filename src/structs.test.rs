@@ -1018,9 +1018,10 @@ endfunction
     assert!(out.contains("function main takes nothing returns nothing\ncall InitBlizzard()\ncall ExecuteFunc(\"L__Start\")\ncall InitCustomTriggers()\nendfunction"), "{out}");
     assert!(out.contains("function config takes nothing returns nothing\ncall DoNothing()\nendfunction"), "{out}");
 
-    // Nowhere to initialize vJASS: an error at the inject.
-    let e = build(&[("t.j", "// vJASS\nlibrary L initializer S\n    private function S takes nothing returns nothing\n    endfunction\nendlibrary\n//! inject main\n    call InitCustomTriggers()\n//! endinject\n")]).unwrap_err();
-    assert!(e[0].contains("has no place to run"), "{e:?}");
+    // No `//! dovjassinit`: an error at the inject, as JassHelper's ("a
+    // well placed //! dovjassinit is required"), whatever there is to run.
+    let e = module(&[Source { name: "t.j", text: "// vJASS\n//! inject main\n    call InitCustomTriggers()\n//! endinject\n" }]).unwrap_err();
+    assert_eq!((e[0].origin.line, e[0].message.as_str()), (2, "`//! inject main` needs its `//! dovjassinit`, where vJASS's initialization goes"));
     // dovjassinit outside an inject main; an unclosed inject.
     let e = module(&[Source { name: "t.j", text: "// vJASS\n//! dovjassinit\n//! inject main\n" }]).unwrap_err();
     assert!(e.iter().any(|m| m.message.contains("for an `//! inject main` only")) && e.iter().any(|m| m.message.contains("has no `//! endinject`")), "{e:?}");

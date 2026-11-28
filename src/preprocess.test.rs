@@ -7,7 +7,7 @@ fn none(_: &str, _: &str) -> Option<(String, String)> {
 #[test]
 fn textmacros_run_where_named_across_files() {
     let a = "//! textmacro Getter takes NAME, TYPE\nfunction Get$NAME$ takes nothing returns $TYPE$\n    return $NAME$\nendfunction\n//! endtextmacro\nglobals\nendglobals\n";
-    let b = "//! runtextmacro Getter(\"Gold\", \"integer\")\n//! runtextmacro optional Missing()\n//! novjass\nnot code\n//! endnovjass\n//!runtextmacro Twice(\"x\")\n//! textmacro Twice takes V\n//! runtextmacro Getter(\"$V$1\", \"real\")\n//! runtextmacro Getter(\"$V$2\", \"real\")\n//! endtextmacro\n";
+    let b = "//! runtextmacro Getter(\"Gold\", \"integer\")\n//! runtextmacro optional Missing()\n//! novjass\nnot code\n//! endnovjass\n//! runtextmacro Twice(\"x\")\n//! textmacro Twice takes V\n//! runtextmacro Getter(\"$V$1\", \"real\")\n//! runtextmacro Getter(\"$V$2\", \"real\")\n//! endtextmacro\n";
     let out = expand(&[("a.j", a), ("b.j", b)], &none).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(out[0].text, "globals\nendglobals\n");
     assert_eq!(out[0].lines, vec![6, 7]);
@@ -80,4 +80,53 @@ fn every_piece_knows_where_it_s_written() {
     assert_eq!(chain.iter().map(|e| (e.name.as_str(), e.defined.line, e.used.file.as_str(), e.used.line)).collect::<Vec<_>>(), [("Init", 1, "b.j", 2)]);
     // And each line is said where the macro is used, as before.
     assert_eq!(out[1].lines, [1, 2, 2]);
+}
+
+
+/// As JassHelper 0.A.2.B reads its directives (`../vjass/jasshelper.pas`).
+#[test]
+fn directives_as_jasshelper_reads_them() {
+    // Not in a `/* */` comment (nested ones counted); `//!word` no
+    // directive; `novjass` nested; `textmacro_once` after a `textmacro`
+    // none; `takes a b`; `\"` in an argument a `"`, after `)` passed
+    // over; `$X$Y$`: `Y` not looked at.
+    let a = "/* //! textmacro C\n /* */ //! novjass\n*/\n//!novjass\n//! textmacro T takes A B\nset s = \"$A$\" + $B$ // $X$B$\n//! endtextmacro\n//! textmacro_once T\n//! endtextmacro\n//! novjass\n//! novjass\n//! endnovjass\nhidden\n//! endnovjass\n//! runtextmacro T(\"\\\"q\\\"\", \"x\") // after\n";
+    let out = expand(&[("a.j", a)], &none).unwrap_or_else(|e| panic!("{e:?}"));
+    let made: Vec<&str> = out[0].text.lines().collect();
+    assert_eq!(made, ["/* //! textmacro C", " /* */ //! novjass", "*/", "//!novjass", "set s = \"\"q\"\" + x // $X$B$"]);
+}
+
+#[test]
+fn what_jasshelper_says_of_directives() {
+    let e = expand(
+        &[("a.j", "//! textmacro A takes 1x, b, b\n//! textmacro B\n//! endtextmacro\n//! endnovjass\n//! library L\n//! initstructs\n//! runtextmacro A(\"a\",)\n")],
+        &none,
+    )
+    .unwrap_err();
+    let got: Vec<(usize, &str)> = e.iter().map(|e| (e.origin.line, e.message.as_str())).collect();
+    assert_eq!(
+        got,
+        [
+            (1, "`//! textmacro A`: 1x isn't a parameter's name"),
+            (1, "`//! textmacro A`: the parameter b twice"),
+            (2, "a textmacro in the textmacro A (line 1): textmacros don't nest"),
+            (4, "`//! endnovjass` without its `//! novjass`"),
+            (5, "`//! library` is JassHelper's old syntax: `library` without the `//!`"),
+            (6, "`//! initstructs` is JassHelper's own, not for code"),
+            (7, "`//! runtextmacro A`: an argument expected after `,`"),
+        ]
+    );
+}
+
+/// An import: not in `novjass` nor a comment; in `//! zinc`, Zinc's; an
+/// `externalblock`'s lines that aren't `//! i` stay code.
+#[test]
+fn imports_and_external_blocks_as_jasshelper_has_them() {
+    let import = |_: &str, path: &str| Some((path.to_string(), String::new()));
+    let a = "//! novjass\n//! import \"no.j\"\n//! endnovjass\n/* //! import \"no2.j\" */\n//! zinc\n//! import \"z\"\n//! endzinc\n//! externalblock T\n//! i one\ncode\n//! endexternalblock\n";
+    let out = expand(&[("a.j", a)], &import).unwrap_or_else(|e| panic!("{e:?}"));
+    let names: Vec<&str> = out.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["a.j", "z.zn"]);
+    assert!(out[0].text.contains("code\n"), "{}", out[0].text);
+    assert_eq!(out[0].externals[0].input.as_deref(), Some("one\n"));
 }
