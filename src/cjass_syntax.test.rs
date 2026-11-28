@@ -88,10 +88,10 @@ fn several_arrays_in_one_declaration() {
 /// `type name[]`: an array (AdicHelper's, as a map it saved has it).
 #[test]
 fn arrays_as_c_declares_them() {
-    let lines: Vec<Line> = ["unit Hero[]", "    private integer a[], b", "integer array c[10]", "set d[] = 1", "local real e[ ] // x", "unit Snakes[ MAX ]", "set f[1] = 2", "private static unit array B[] // c"].iter().enumerate().map(|(i, l)| Line::written(l, Spelling::new("a.j", i + 1, 1), None)).collect();
+    let lines: Vec<Line> = ["unit Hero[]", "    private integer a[], b", "integer array c[10]", "set d[] = 1", "local real e[ ] // x", "unit Snakes[ MAX ]", "set f[1] = 2", "private static unit array B[] // c", "private static integer E[ 5 ][ 2 ]//2"].iter().enumerate().map(|(i, l)| Line::written(l, Spelling::new("a.j", i + 1, 1), None)).collect();
     let (out, _) = translate(lines, &|_| true);
     let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(text, ["unit array Hero", "    private integer array a", "    private integer b", "integer array c[10]", "set d[] = 1", "local real array e // x", "unit array Snakes[ MAX ]", "set f[1] = 2", "private static unit array B // c"]);
+    assert_eq!(text, ["unit array Hero", "    private integer array a", "    private integer b", "integer array c[10]", "set d[] = 1", "local real array e // x", "unit array Snakes[ MAX ]", "set f[1] = 2", "private static unit array B // c", "private static integer array E[ 5 ][ 2 ]//2"]);
 }
 
 /// An element's increment: `a[i]++`, `++a[i]`.

@@ -189,8 +189,12 @@ impl Members {
 pub struct Field {
     pub name: String,
     pub ty: String,
-    /// An array of the instance or of the struct; its size as written.
+    /// An array of the instance or of the struct; its size as written (a
+    /// 2D one's: its width times its height).
     pub array: Option<Option<Expr>>,
+    /// A static 2D array's width and height (`static integer array
+    /// a[5][2]`), as a global's.
+    pub dims: Option<(Expr, Expr)>,
     pub is_static: bool,
     pub constant: bool,
     /// Set only inside the struct.

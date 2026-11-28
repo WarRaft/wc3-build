@@ -152,3 +152,12 @@ fn an_enum_without_a_space() {
     assert!(e.is_empty(), "{e:?}");
     assert!(t.contains("set x = 2"), "{t}");
 }
+
+/// The features a file uses: each, its first place, how many times.
+#[test]
+fn the_features_a_file_uses() {
+    let include = |_: &str, _: &str| None;
+    let used = features_used("a.j", "define X = 1\nenum{ A, B }\nfunction f takes nothing returns nothing\n    i++\n    j++; k *= 2\n    int a, b\nendfunction\n", &include);
+    let got: Vec<(&str, usize, usize)> = used.iter().map(|(f, at, n)| (*f, at.line, *n)).collect();
+    assert_eq!(got, [("macros", 1, 1), ("enum", 2, 1), ("increment", 4, 2), ("line_end", 5, 1), ("assignment", 5, 1), ("declarations", 6, 1)]);
+}

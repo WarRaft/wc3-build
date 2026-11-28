@@ -215,3 +215,25 @@ endfunction
     )]);
     assert!(out.contains("function F takes integer g__l, unit unit__l returns integer\n    local integer Helper__l = g__l\n    local integer alias__l = Helper__l + 1\n    return alias__l + Helper()\n"), "{out}");
 }
+
+/// A local declared again in another block (cJass's blocks): of its type,
+/// the one there is; of another, a name of its own for the rest of its
+/// block.
+#[test]
+fn locals_declared_again_in_blocks() {
+    let src = "// vJASS\nfunction F takes boolean b returns nothing\n    if b then\n        local integer cam = 1\n        call G(cam)\n    else\n        local integer cam = 2\n        call G(cam)\n    endif\n    if b then\n        local real cam = 1.5\n        call H(cam)\n    endif\nendfunction\nfunction G takes integer i returns nothing\nendfunction\nfunction H takes real r returns nothing\nendfunction\n";
+    let m = crate::from_jass::module(&[crate::from_jass::Source { name: "t.j", text: src }]).unwrap();
+    let out = build(&m).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(out.matches("local integer cam\n").count(), 1, "{out}");
+    assert!(out.contains("local real cam__2") && out.contains("call H(cam__2)") && out.contains("call G(cam)"), "{out}");
+}
+
+/// A local of a parameter's name in a block: of its type, the parameter;
+/// of another, a name of its own.
+#[test]
+fn a_local_of_a_parameter_s_name() {
+    let src = "// vJASS\nfunction F takes integer e returns nothing\n    if e > 0 then\n        local integer e = 2\n        call G(e)\n    endif\n    if e > 0 then\n        local real e = 1.5\n    endif\nendfunction\nfunction G takes integer i returns nothing\nendfunction\n";
+    let m = crate::from_jass::module(&[crate::from_jass::Source { name: "t.j", text: src }]).unwrap();
+    let out = build(&m).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(!out.contains("local integer e\n") && out.contains("set e = 2") && out.contains("local real e__2"), "{out}");
+}

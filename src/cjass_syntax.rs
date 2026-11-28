@@ -89,7 +89,17 @@ pub fn translate(lines: Vec<Line>, feature: &dyn Fn(&str) -> bool) -> (Vec<Line>
             segs.push(line);
             continue;
         }
-        segs.extend(segments(&line, feature("line_end"), feature("blocks")));
+        let parts = segments(&line, feature("line_end"), feature("blocks"));
+        if parts.len() > 1 {
+            let at = where_of(&line);
+            if parts.iter().any(|p| matches!(p.text.trim(), "{" | "}")) {
+                crate::cjass::note("blocks", &at);
+            }
+            if find_top(&line.text, ";").is_some() {
+                crate::cjass::note("line_end", &at);
+            }
+        }
+        segs.extend(parts);
     }
     let mut zinc = false;
     let mut i = 0;
@@ -161,6 +171,7 @@ pub fn translate(lines: Vec<Line>, feature: &dyn Fn(&str) -> bool) -> (Vec<Line>
                     }
                 }
                 Open::Do if next.starts_with("whilenot") && feature("whilenot") => {
+                    crate::cjass::note("whilenot", &at);
                     let cond = segs[i].clone();
                     i += 1;
                     let c = cond.text.trim_start();
@@ -223,6 +234,9 @@ pub(crate) fn join(lines: Vec<Line>) -> Vec<Line> {
         let code = if comment { chars.len() } else { code_end(&chars) };
         let end = chars[..code].iter().rposition(|c| !c.is_whitespace()).map_or(0, |k| k + 1);
         let cont = !comment && end > 0 && chars[end - 1] == '\\';
+        if cont {
+            crate::cjass::note("line_end", &where_of(&line));
+        }
         let body = if cont { part(&line, 1, end) } else { line.clone() };
         if open {
             let last = out.last_mut().expect("open");
@@ -371,8 +385,12 @@ fn open_block(head: &Line, stack: &[(Open, Spelling)], feature: &dyn Fn(&str) ->
     match first {
         "if" => (vec![with_then(head)], Some(Open::If)),
         "loop" => (vec![head.clone()], Some(Open::Loop)),
-        "do" if feature("whilenot") => (vec![Line::written("loop", at, None)], Some(Open::Do)),
+        "do" if feature("whilenot") => {
+            crate::cjass::note("whilenot", &at);
+            (vec![Line::written("loop", at, None)], Some(Open::Do))
+        }
         "whilenot" if feature("whilenot") => {
+            crate::cjass::note("whilenot", &at);
             let c = head.text.trim_start();
             let skip = head.text.chars().count() - c.chars().count() + "whilenot".len();
             let mut exit = Line::written("exitwhen", at.clone(), None);
@@ -394,6 +412,7 @@ fn open_block(head: &Line, stack: &[(Open, Spelling)], feature: &dyn Fn(&str) ->
             if feature("functions")
                 && let Some(made) = short_function(head, stack)
             {
+                crate::cjass::note("functions", &at);
                 let method = made.text.contains("method ");
                 return (vec![made], Some(if method { Open::Method } else { Open::Function }));
             }
@@ -474,20 +493,36 @@ fn short_function(head: &Line, stack: &[(Open, Spelling)]) -> Option<Line> {
 fn statement(line: &Line, feature: &dyn Fn(&str) -> bool, out: &mut Vec<Line>) {
     let mut line = line.clone();
     let mut after: Vec<Line> = Vec::new();
+    let at = where_of(&line);
     if feature("increment") {
         let (made, before, then) = increments(&line);
+        if made.text != line.text || !before.is_empty() || !then.is_empty() {
+            crate::cjass::note("increment", &at);
+        }
         out.extend(before);
         line = made;
         after = then;
     }
     if feature("assignment") {
-        line = assignment(&line);
+        let made = assignment(&line);
+        if made.text != line.text {
+            crate::cjass::note("assignment", &at);
+        }
+        line = made;
     }
     if feature("blocks") {
-        line = then_left_out(&line);
+        let made = then_left_out(&line);
+        if made.text != line.text {
+            crate::cjass::note("blocks", &at);
+        }
+        line = made;
     }
     if feature("declarations") {
-        out.extend(declarations(&line).iter().map(c_array));
+        let made: Vec<Line> = declarations(&line).iter().map(c_array).collect();
+        if made.len() != 1 || made[0].text != line.text {
+            crate::cjass::note("declarations", &at);
+        }
+        out.extend(made);
     } else {
         out.push(line);
     }
@@ -745,8 +780,25 @@ fn c_array(line: &Line) -> Line {
     if end < 2 || chars[end - 1] != ']' {
         return line.clone();
     }
-    let Some(open) = chars[..end - 1].iter().rposition(|c| *c == '[') else { return line.clone() };
-    let sized = chars[open + 1..end - 1].iter().any(|c| !c.is_whitespace());
+    // Its brackets, each `[...]` back from the end (`a[5][2]`: two).
+    let mut open = end;
+    let mut groups = 0;
+    while open > 0 && chars[open - 1] == ']' {
+        let Some(o) = chars[..open - 1].iter().rposition(|c| *c == '[') else { break };
+        groups += 1;
+        open = o;
+        while open > 0 && chars[open - 1] == ' ' {
+            open -= 1;
+        }
+        if chars[open..].first() != Some(&'[') && open > 0 && chars[open - 1] != ']' {
+            break;
+        }
+    }
+    let open = (open..end).find(|&k| chars[k] == '[').unwrap_or(end);
+    if groups == 0 || open >= end {
+        return line.clone();
+    }
+    let sized = chars[open + 1..end - 1].iter().any(|c| !c.is_whitespace() && *c != '[' && *c != ']');
     let name_end = chars[..open].iter().rposition(|c| !c.is_whitespace()).map_or(0, |k| k + 1);
     let ident = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
     let name_start = chars[..name_end].iter().rposition(|c| !ident(c)).map_or(0, |k| k + 1);

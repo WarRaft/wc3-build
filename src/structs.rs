@@ -333,7 +333,9 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, errors: &mut Vec
                 }
             }
             let k = match &f.array {
-                Some(Some(e)) if !f.is_static => literal_int(e).or_else(|| {
+                // A number, or a constant's (`integer array a[MAX]`), as
+                // JassHelper takes it; a scope's private one by its name.
+                Some(Some(e)) if !f.is_static => literal_int(e).or_else(|| size_of(m, e)).or_else(|| {
                     err(errors, &format!("field {}'s size that isn't a number", f.name));
                     None
                 }),
@@ -418,6 +420,7 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, errors: &mut Vec
             if f.is_static {
                 g.array = f.array.is_some();
                 g.size = f.array.clone().flatten();
+                g.dims = f.dims.clone();
                 g.init = f.init.clone();
             } else {
                 g.array = true;
@@ -440,6 +443,7 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, errors: &mut Vec
             if f.is_static {
                 g.array = f.array.is_some();
                 g.size = f.array.clone().flatten();
+                g.dims = f.dims.clone();
                 g.init = f.init.clone();
             } else {
                 g.array = true;
@@ -758,6 +762,39 @@ fn s_origin(interfaces: &[Interface], name: &str) -> Option<Origin> {
     interfaces.iter().find(|i| i.name == name).map(|i| i.origin.clone())
 }
 
+/// A field's default value `e` of struct `of`, put in its allocator: a
+/// static member named alone (`curTime = MaxTime`) its global, as it is
+/// in the struct's methods.
+fn statics_named(e: &Expr, types: &Types, of: &str) -> Expr {
+    let go = |x: &Expr| statics_named(x, types, of);
+    let global = |n: &str| types.field(of, n).filter(|(_, f)| f.1).map(|(owner, _)| owner.field(n));
+    match e {
+        Expr::Var(n) => global(n).map_or_else(|| e.clone(), Expr::var),
+        Expr::Index(n, i) => Expr::Index(global(n).unwrap_or_else(|| n.clone()), Box::new(go(i))),
+        Expr::Call(c) => Expr::Call(Call { name: c.name.clone(), args: c.args.iter().map(go).collect() }),
+        Expr::Unary(op, x) => Expr::Unary(*op, Box::new(go(x))),
+        Expr::Binary(a, op, b) => Expr::Binary(Box::new(go(a)), *op, Box::new(go(b))),
+        Expr::Element(a, i) => Expr::Element(Box::new(go(a)), Box::new(go(i))),
+        _ => e.clone(),
+    }
+}
+
+/// A size `e` before the game runs: [`Module::const_int`], a name
+/// written in a scope also its scope's (`Scope__NAME`, one alone).
+fn size_of(m: &Module, e: &Expr) -> Option<i64> {
+    let constant = |n: &str| -> Option<Expr> {
+        let consts = || m.globals.iter().filter(|g| g.constant && !g.array);
+        if let Some(g) = consts().find(|g| g.name == n) {
+            return g.init.clone();
+        }
+        let tail = format!("__{n}");
+        let mut found = consts().filter(|g| g.name.ends_with(&tail));
+        let g = found.next()?;
+        found.next().is_none().then(|| g.init.clone()).flatten()
+    };
+    crate::ir::const_int(e, &constant)
+}
+
 fn literal_int(e: &Expr) -> Option<i64> {
     match e {
         Expr::Literal(t) => t.parse().ok(),
@@ -982,7 +1019,7 @@ fn allocator(m: &mut Module, types: &Types, structs: &[Struct], interfaces: &[In
             let Some(x) = structs.iter().find(|x| x.name == i.name) else { continue };
             for f in x.fields.iter().filter(|f| !f.is_static && f.array.is_none()) {
                 if let Some(init) = &f.init {
-                    alloc.push(Stmt::set_at(i.field(&f.name), this(), init.clone()));
+                    alloc.push(Stmt::set_at(i.field(&f.name), this(), statics_named(init, types, &i.name)));
                 }
             }
         }
@@ -1024,7 +1061,7 @@ fn allocator(m: &mut Module, types: &Types, structs: &[Struct], interfaces: &[In
         };
         for f in fields.iter().filter(|f| !f.is_static && f.array.is_none()) {
             if let Some(init) = &f.init {
-                alloc.push(Stmt::set_at(i.field(&f.name), this(), init.clone()));
+                alloc.push(Stmt::set_at(i.field(&f.name), this(), statics_named(init, types, &i.name)));
             }
         }
     }
@@ -1190,7 +1227,9 @@ fn function_pointers(m: &mut Module, types: &Types, pointers: &Pointers, setup: 
     let o = Origin::file("the build");
     let runs = pointers.runs.borrow();
     for (i, list) in pointers.functions.borrow().iter() {
-        let sig = &types.functions[i];
+        // A prototype no interface has (a function's name given
+        // unvalidated): nothing calls its functions through it.
+        let Some(sig) = types.functions.get(i) else { continue };
         let (evaluate, execute) = runs.get(i).copied().unwrap_or_default();
         let triggers = format!("wcb__fit_{i}");
         let arg = |k: usize| format!("wcb__fia_{i}_{k}");
@@ -1429,26 +1468,46 @@ impl Cx<'_> {
 
     /// `n` written bare in a method of its struct, a member of it (or of a
     /// parent): `this.n`, a static one's `S.n`; `None` when `n` is a local,
-    /// a global, a function or a type, or no member.
+    /// or no member.
     fn bare_member(&self, n: &str) -> Option<Expr> {
         let current = self.current?;
-        if n == "this" || self.locals.contains_key(n) || self.globals.contains_key(n) || self.sigs.contains_key(n) || self.types.infos.contains_key(n) || self.types.dynamic.contains_key(n) {
+        if n == "this" || self.locals.contains_key(n) {
             return None;
         }
+        // A member first, as JassHelper's implicit `this` finds it (the
+        // struct the innermost scope): a global, a struct, a type or a
+        // function of the name doesn't hide it.
         let (_, (_, is_static, _, _)) = self.types.field(current, n)?;
-        let object = if *is_static { Expr::var(current) } else { Expr::var("this") };
+        let object = if *is_static { Expr::var(current) } else { self.this_as_current(current) };
         Some(Expr::Member(Box::new(object), n.to_string()))
+    }
+
+    /// `this` as an instance of `current`: as it is, or cast when it's a
+    /// local of another type (a static method's `local Parent this`):
+    /// JassHelper's implicit `this` finds a bare name in the struct the
+    /// method is of, whatever `this` is declared.
+    fn this_as_current(&self, current: &str) -> Expr {
+        match self.locals.get("this") {
+            Some(t) if t != current && t != "thistype" => Expr::call(current, vec![Expr::var("this")]),
+            _ => Expr::var("this"),
+        }
     }
 
     /// A call of `name` written bare in a method of its struct, a method of
     /// it: what it's called on (`this`, or the struct for a static one).
     fn bare_method(&self, name: &str) -> Option<Expr> {
         let current = self.current?;
-        if self.sigs.contains_key(name) || self.types.infos.contains_key(name) || name == "thistype" {
+        if name == "thistype" {
             return None;
         }
+        // The struct's method first (the innermost scope), as JassHelper's
+        // implicit `this` finds it: a function or a struct of the name
+        // doesn't hide it.
         if let Some((_, x)) = self.types.method(current, name) {
-            return Some(if x.is_static { Expr::var(current) } else { Expr::var("this") });
+            return Some(if x.is_static { Expr::var(current) } else { self.this_as_current(current) });
+        }
+        if self.sigs.contains_key(name) || self.types.infos.contains_key(name) {
+            return None;
         }
         // What every struct has without writing it: `deallocate()` of this
         // instance, `allocate()` of the struct.
@@ -1484,6 +1543,22 @@ impl Cx<'_> {
 
     /// The width and height of the 2D global array `n` (not hidden by a
     /// local).
+    /// The 2D array `n` written bare: a global's, or a static member's of
+    /// the struct the method is of (`grid[i][j]`): its global's name, its
+    /// width and height.
+    fn grid_named(&self, n: &str) -> Option<(String, Expr, Expr)> {
+        // The struct's member first (the innermost scope), as a bare name.
+        if let Some(current) = self.current
+            && n != "this"
+            && !self.locals.contains_key(n)
+            && let Some((owner, (_, true, _, _))) = self.types.field(current, n)
+        {
+            let g = owner.field(n);
+            return self.grids.get(&g).map(|(w, h)| (g.clone(), w.clone(), h.clone()));
+        }
+        self.grid(n).map(|(w, h)| (n.to_string(), w, h))
+    }
+
     fn grid(&self, n: &str) -> Option<(Expr, Expr)> {
         if self.locals.contains_key(n) { None } else { self.grids.get(n).cloned() }
     }
@@ -1522,6 +1597,15 @@ impl Cx<'_> {
     /// `e` names none.
     fn pointer(&self, e: &Expr, want: &str, line: usize, errors: &mut Vec<Error>) -> Option<Expr> {
         let sig = self.types.functions.get(want)?;
+        // A method of the struct by its name alone (`Update`): `S.Update`.
+        let named;
+        let e = match e {
+            Expr::Var(n) if !self.locals.contains_key(n) && self.current.is_some_and(|c| self.types.method(c, n).is_some()) => {
+                named = Expr::Member(Box::new(Expr::var(self.current.expect("checked"))), n.clone());
+                &named
+            }
+            _ => e,
+        };
         let (f, takes, returns): (String, Vec<String>, Option<String>) = match e {
             // A function by its name, or as code (`function F`; Zinc's
             // anonymous function).
@@ -1547,8 +1631,17 @@ impl Cx<'_> {
             _ => return None,
         };
         // A struct is an integer here (its number).
-        let same = |a: &str, b: &str| a == b || [a, b].iter().all(|t| *t == "integer" || self.types.infos.contains_key(*t));
-        if takes.len() != sig.params.len() || takes.iter().zip(&sig.params).any(|(a, b)| !same(a, &b.ty)) || returns.as_deref().zip(sig.returns.as_deref()).is_some_and(|(a, b)| !same(a, b)) || returns.is_some() != sig.returns.is_some() {
+        let same = |a: &str, b: &str| a == b || [a, b].iter().all(|t| *t == "integer" || self.types.infos.contains_key(*t) || self.types.functions.contains_key(*t));
+        let fits = |sig: &Signature| takes.len() == sig.params.len() && takes.iter().zip(&sig.params).all(|(a, b)| same(a, &b.ty)) && !returns.as_deref().zip(sig.returns.as_deref()).is_some_and(|(a, b)| !same(a, b)) && returns.is_some() == sig.returns.is_some();
+        if !fits(sig) {
+            // A function's name alone (`repeater(2.0, double)`, `S.m`): JassHelper
+            // doesn't hold it to the interface ("this will not allow you to
+            // validate the function"): its number is its own prototype's,
+            // an interface's of its kind, else one nothing calls through.
+            if matches!(e, Expr::Var(_) | Expr::Member(..)) {
+                let own = self.types.functions.iter().filter(|(_, s)| fits(s)).map(|(n, _)| n.clone()).min().unwrap_or_else(|| format!("#{f}"));
+                return Some(Expr::int(self.pointers.number(&own, &f)));
+            }
             self.error(errors, line, format!("{f} doesn't take and return what the function interface {want} does"));
         }
         Some(Expr::int(self.pointers.number(want, &f)))
@@ -1845,11 +1938,11 @@ impl Cx<'_> {
             Stmt::SetElement { target, index, value, line } => {
                 let value = self.value(value, None, line, errors);
                 if let Expr::Index(n, i) = &target
-                    && let Some((_, h)) = self.grid(n)
+                    && let Some((g, _, h)) = self.grid_named(n)
                 {
                     let i = self.integer((**i).clone(), line, errors);
                     let j = self.integer(index, line, errors);
-                    return Stmt::Set { name: n.clone(), index: Some(Expr::binary(Expr::binary(i, BinOp::Mul, h), BinOp::Add, j)), value, line };
+                    return Stmt::Set { name: g, index: Some(Expr::binary(Expr::binary(i, BinOp::Mul, h), BinOp::Add, j)), value, line };
                 }
                 let (t, tt) = self.expr(target, line, errors);
                 let index = self.integer(index, line, errors);
@@ -2025,7 +2118,12 @@ impl Cx<'_> {
                     return (Expr::lit("0"), None);
                 };
                 let sig = &self.types.functions[&i];
-                if params.len() != sig.params.len() || params.iter().zip(&sig.params).any(|(a, b)| *a != b.ty) || self.sigs[&name] != sig.returns {
+                // As JassHelper's `GetFunctionPrototype` compares them: a
+                // struct's, an interface's, a function interface's type an
+                // integer (`takes Child` fits `takes Parent`).
+                let proto = |t: &str| if self.types.infos.contains_key(t) || self.types.functions.contains_key(t) { "integer".to_string() } else { t.to_string() };
+                let returns_differ = self.sigs[&name].as_deref().map(proto) != sig.returns.as_deref().map(proto);
+                if params.len() != sig.params.len() || params.iter().zip(&sig.params).any(|(a, b)| proto(a) != proto(&b.ty)) || returns_differ {
                     self.error(errors, line, format!("{i}.{name}: {name} doesn't take and return what {i} does"));
                 }
                 (Expr::int(self.pointers.number(&i, &name)), Some(i))
@@ -2043,13 +2141,13 @@ impl Cx<'_> {
                 }
             }
             // `a[i][j]` of a 2D array: its element `i * height + j`.
-            Expr::Element(a, j) if matches!(&*a, Expr::Index(n, _) if self.grid(n).is_some()) => {
+            Expr::Element(a, j) if matches!(&*a, Expr::Index(n, _) if self.grid_named(n).is_some()) => {
                 let Expr::Index(n, i) = *a else { unreachable!() };
-                let (_, h) = self.grid(&n).expect("checked");
+                let (g, _, h) = self.grid_named(&n).expect("checked");
                 let i = self.integer(*i, line, errors);
                 let j = self.integer(*j, line, errors);
-                let t = self.type_of_var(&n);
-                (Expr::Index(n, Box::new(Expr::binary(Expr::binary(i, BinOp::Mul, h), BinOp::Add, j))), t)
+                let t = self.type_of_var(&n).or_else(|| self.current.and_then(|c| self.types.field(c, &n)).map(|(_, f)| f.0.clone()));
+                (Expr::Index(g, Box::new(Expr::binary(Expr::binary(i, BinOp::Mul, h), BinOp::Add, j))), t)
             }
             Expr::Element(a, i) => {
                 let i = self.integer(*i, line, errors);
@@ -2125,7 +2223,20 @@ impl Cx<'_> {
 
     fn method(&self, m: MethodCall, line: usize, errors: &mut Vec<Error>) -> (Expr, Option<String>) {
         let MethodCall { object, name, args } = m;
-        let (mut args, have) = self.args(args, line, errors);
+        // A function interface's pointer where an argument takes one
+        // (`cam.Add(Camera.Move)`: a static method as a value), as a
+        // function's call has it.
+        let owner = self.struct_named(&object).map(|i| i.name.clone()).or_else(|| self.type_of_expr(&object));
+        let want: Vec<String> = owner.and_then(|t| self.types.method(&t, &name).map(|(_, x)| x.params.iter().map(|p| p.ty.clone()).collect())).unwrap_or_default();
+        let pointing = |i: usize, a: &Expr| want.get(i).is_some_and(|w| self.types.functions.contains_key(w)) && matches!(a, Expr::Var(_) | Expr::Member(..) | Expr::Code(_));
+        let (mut args, have): (Vec<Expr>, Vec<Option<String>>) = if args.iter().enumerate().any(|(i, a)| pointing(i, a)) {
+            args.into_iter()
+                .enumerate()
+                .map(|(i, a)| if pointing(i, &a) { (self.value(a, Some(&want[i]), line, errors), Some(want[i].clone())) } else { self.expr(a, line, errors) })
+                .unzip()
+        } else {
+            self.args(args, line, errors)
+        };
         let call = |n: String, args: Vec<Expr>| Expr::Call(Call { name: n, args });
         // `.evaluate` and `.execute` of a function or a method: through its
         // trigger, the arguments in globals (the JASS output makes it:
@@ -2287,6 +2398,9 @@ impl Cx<'_> {
             let mut args = self.coerce_args(args, &have, Some(&want));
             args.insert(0, o);
             let mut runs = self.pointers.runs.borrow_mut();
+            // Called: its caller made, whatever is in it (none, when every
+            // function given was given by its name alone, unvalidated).
+            self.pointers.functions.borrow_mut().entry(i.clone()).or_default();
             let r = runs.entry(i.clone()).or_default();
             return match name.as_str() {
                 "evaluate" => {

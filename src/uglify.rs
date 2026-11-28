@@ -464,7 +464,7 @@ fn rename_locals(f: &mut Function, module: &HashSet<String>) {
 
 /// Locals declared, set and read in `body`, by `to` (only locals and
 /// parameters are in it: everything else keeps its name).
-fn rename_locals_in(body: &mut [Stmt], to: &HashMap<String, String>) {
+pub(crate) fn rename_locals_in(body: &mut [Stmt], to: &HashMap<String, String>) {
     // Once each, declarations too: a name renamed isn't renamed again
     // (`d` to `a`, `distance` to `d`). Variables only: a local never names
     // a function.

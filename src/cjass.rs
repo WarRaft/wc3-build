@@ -103,6 +103,46 @@ struct Run<'a> {
     out: Vec<Line>,
 }
 
+thread_local! {
+    /// While [`features_used`] runs: each feature that did something,
+    /// where.
+    static USED: std::cell::RefCell<Option<Vec<(&'static str, Spelling)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Feature `f` did something at `at` (noted while [`features_used`] runs).
+pub(crate) fn note(f: &'static str, at: &Spelling) {
+    USED.with(|u| {
+        if let Some(v) = u.borrow_mut().as_mut() {
+            v.push((f, at.clone()));
+        }
+    });
+}
+
+/// The features of cJass the file `name` (`text`) uses: each, where it's
+/// first used in the file, how many times; found with every feature on
+/// (a file read with some off: which it would need, for an error naming
+/// each).
+pub fn features_used(name: &str, text: &str, include: &Include) -> Vec<(&'static str, Spelling, usize)> {
+    let o = Options { feature: &|_| true, include, debug: false, date: String::new(), time: String::new() };
+    USED.with(|u| *u.borrow_mut() = Some(Vec::new()));
+    let _ = preprocess(name, text, &o);
+    let used = USED.with(|u| u.borrow_mut().take()).unwrap_or_default();
+    let mut out: Vec<(&'static str, Spelling, usize)> = Vec::new();
+    for (f, at) in used.into_iter().filter(|(_, at)| at.file == name) {
+        match out.iter_mut().find(|(g, _, _)| *g == f) {
+            Some((_, first, n)) => {
+                *n += 1;
+                if (at.line, at.col) < (first.line, first.col) {
+                    *first = at;
+                }
+            }
+            None => out.push((f, at, 1)),
+        }
+    }
+    out.sort_by_key(|(_, at, _)| (at.line, at.col));
+    out
+}
+
 /// Preprocesses the file `name` (its `text`).
 pub fn preprocess(name: &str, text: &str, o: &Options) -> Made {
     let mut run = Run { o, macros: HashMap::new(), special: Vec::new(), guards: HashSet::new(), scopes: Vec::new(), depth: 0, stack: Vec::new(), counter: 0, enums: HashMap::new(), funcname: String::new(), made: Made::default(), out: Vec::new() };
@@ -229,6 +269,7 @@ impl Run<'_> {
             // Conditional translation.
             if self.on("conditional") {
                 if let Some(cond) = word("#if") {
+                    note("conditional", &at);
                     let on = active(&conds) && self.condition(cond, &at);
                     conds.push((on, on));
                     continue;
@@ -236,6 +277,7 @@ impl Run<'_> {
                 // The branches outside the last `#if` taken: its own can be.
                 let outer = |conds: &Vec<(bool, bool)>| conds.len() <= 1 || conds[..conds.len() - 1].iter().all(|(on, _)| *on);
                 if let Some(cond) = word("#elseif") {
+                    note("conditional", &at);
                     let Some(&(_, taken)) = conds.last() else {
                         self.error(at, "`#elseif` without its `#if`".into());
                         continue;
@@ -247,6 +289,7 @@ impl Run<'_> {
                     continue;
                 }
                 if word("#else").is_some() {
+                    note("conditional", &at);
                     let Some(&(_, taken)) = conds.last() else {
                         self.error(at, "`#else` without its `#if`".into());
                         continue;
@@ -258,6 +301,7 @@ impl Run<'_> {
                     continue;
                 }
                 if word("#endif").is_some() {
+                    note("conditional", &at);
                     if conds.pop().is_none() {
                         self.error(at, "`#endif` without its `#if`".into());
                     }
@@ -269,6 +313,7 @@ impl Run<'_> {
             }
             if self.on("include") {
                 if let Some(guard) = word("#guard") {
+                    note("include", &at);
                     if !self.guards.insert(guard.to_string()) {
                         // Put in already: the rest of this file isn't.
                         return;
@@ -276,11 +321,18 @@ impl Run<'_> {
                     continue;
                 }
                 if let Some(path) = word("include").or_else(|| word("#include")) {
+                    note("include", &at);
                     match path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) {
                         Some(path) => {
                             let path = path.replace("\\\\", "\\");
                             let from = at.file.clone();
-                            let found = (self.o.include)(&from, &path).or_else(|| if self.on("stdlib") { crate::cjass_lib::file(&path) } else { None });
+                            let found = (self.o.include)(&from, &path).or_else(|| {
+                                let lib = if self.on("stdlib") { crate::cjass_lib::file(&path) } else { None };
+                                if lib.is_some() {
+                                    note("stdlib", &at);
+                                }
+                                lib
+                            });
                             match found {
                                 Some((name, text)) => {
                                     let e = self.made.map.expansion(Expansion { name: format!("include \"{path}\""), defined: Spelling::new(&name, 1, 1), used: at.clone(), parent });
@@ -300,26 +352,31 @@ impl Run<'_> {
             if self.on("error")
                 && let Some(message) = word("#error")
             {
+                note("error", &at);
                 let message = message.trim_matches('"').to_string();
                 self.error(at, message);
                 continue;
             }
             // `enum`, `enum{`, `enum(name)` (AdicHelper's: no space needed).
             if self.on("enum") && text.strip_prefix("enum").is_some_and(|r| r.is_empty() || r.starts_with(|c: char| c.is_whitespace() || c == '{' || c == '(')) {
+                note("enum", &at);
                 i = self.enumeration(lines, i - 1);
                 continue;
             }
             if self.on("macros") {
                 let define = word("define").or_else(|| word("#define"));
                 if let Some(rest) = define {
+                    note("macros", &at);
                     i = self.define(lines, i - 1, rest, false);
                     continue;
                 }
                 if let Some(rest) = word("setdef") {
+                    note("macros", &at);
                     i = self.define(lines, i - 1, rest, true);
                     continue;
                 }
                 if let Some(name) = word("undef") {
+                    note("macros", &at);
                     if self.macros.remove(name).is_none() {
                         self.error(at, format!("undef: no macro {name}"));
                     }

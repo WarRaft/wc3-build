@@ -132,3 +132,13 @@ fn imports_and_external_blocks_as_jasshelper_has_them() {
     assert!(out[0].text.contains("//! zinc\n//! endzinc\n") && !out[0].text.contains("no.j") && out[0].text.contains("code\n"), "{}", out[0].text);
     assert_eq!(out[0].externals[0].input.as_deref(), Some("one\n"));
 }
+
+/// A file whose last line is empty (no line break after it): each line
+/// looked at, none past the last.
+#[test]
+fn a_last_empty_line() {
+    let out = expand(&[("a.j", "function F takes nothing returns nothing\nendfunction\n\n")], &none).unwrap();
+    assert_eq!(out[0].text, "function F takes nothing returns nothing\nendfunction\n\n");
+    let import = |_: &str, _: &str| Some(("b.j".to_string(), "\n".to_string()));
+    assert!(expand(&[("a.j", "//! import \"b.j\"\n")], &import).is_ok());
+}

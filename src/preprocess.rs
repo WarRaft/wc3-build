@@ -109,8 +109,13 @@ fn directive(line: &str) -> Option<&str> {
 /// `/* */` comments out (nested ones counted, a string's `/*` not one;
 /// `dealWithComments`).
 fn uncommented(text: &str) -> Vec<String> {
+    uncommented_lines(parser_rs::lines::lines(text))
+}
+
+/// [`uncommented`] of lines given one by one, as many as there are.
+fn uncommented_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut depth = 0usize;
-    parser_rs::lines::lines(text)
+    lines
         .map(|line| {
             let chars: Vec<char> = line.chars().collect();
             let mut out = String::new();
@@ -300,7 +305,7 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
         let made_at = |at: &Line, text: &str| Line::written(text, spelled(at), at.pieces.first().and_then(|p| p.3));
         let texts: Vec<String> = src.iter().map(|l| l.text.clone()).collect();
         // A directive is looked for with the comments out.
-        let seen: Vec<String> = uncommented(&texts.join("\n"));
+        let seen: Vec<String> = uncommented_lines(texts.iter().map(String::as_str));
         let mut lines = texts.iter().map(String::as_str).enumerate();
         // An `//! inject main`'s `//! dovjassinit` found.
         let mut init_done = false;

@@ -115,3 +115,16 @@ fn a_placed_thing_is_a_unit_or_an_item() {
     // Without them: both, for each.
     assert_eq!(names(None).len(), 6);
 }
+
+/// A placed thing named in a struct's method only, or a field's default:
+/// used (its `gg_` global made).
+#[test]
+fn names_used_in_struct_methods() {
+    let m = crate::from_jass::module(&[crate::from_jass::Source {
+        name: "s.j",
+        text: "// vJASS\nstruct S\n    unit u = gg_unit_hfoo_0001\n    static method go takes nothing returns nothing\n        call KillUnit(gg_unit_hpea_0002)\n    endmethod\nendstruct\n",
+    }])
+    .unwrap();
+    let used = used_names(&m);
+    assert!(used.contains("gg_unit_hfoo_0001") && used.contains("gg_unit_hpea_0002"), "{used:?}");
+}

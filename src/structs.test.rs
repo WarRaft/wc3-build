@@ -1102,3 +1102,246 @@ endfunction
     assert!(out.contains("function wcb__dthunk_Twice_wcb__get_size takes nothing returns boolean") && !out.contains("wcb__dthunk_Ones_wcb__get_size"), "{out}");
     assert!(out.contains("function wcb__dthunk_Child_wcb__get_x takes nothing returns boolean"), "{out}");
 }
+
+/// As JassHelper compares a function to a function interface: a struct's
+/// type an integer (a function taking a child fits one taking its parent).
+#[test]
+fn a_function_interface_takes_structs_as_integers() {
+    let src = r#"// vJASS
+library F
+    struct Base
+    endstruct
+    struct Child extends Base
+    endstruct
+    function interface Finish takes Base p returns nothing
+    function End takes Child p returns nothing
+    endfunction
+    function Go takes nothing returns nothing
+        local Finish f = Finish.End
+    endfunction
+endlibrary
+"#;
+    build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+/// A field's size a constant (a scope's private one too), as JassHelper
+/// takes it.
+#[test]
+fn a_field_s_size_a_constant() {
+    let src = r#"// vJASS
+scope S
+    globals
+        private constant integer MAX = 20 * 2
+    endglobals
+    struct T
+        integer array us[MAX]
+    endstruct
+endscope
+"#;
+    build(&[("s.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+/// A static method as a value where a method's argument takes a function
+/// interface (`c.add(T.step)`), as a function's call has it.
+#[test]
+fn a_static_method_given_to_a_method() {
+    let src = r#"// vJASS
+library F
+    function interface Step takes integer x returns nothing
+    struct T
+        static method step takes integer x returns nothing
+        endmethod
+    endstruct
+    struct C
+        Step s
+        method add takes Step f returns nothing
+            set this.s = f
+        endmethod
+    endstruct
+    function Go takes nothing returns nothing
+        local C c = C.create()
+        call c.add(T.step)
+    endfunction
+endlibrary
+"#;
+    build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+/// A function's name alone where an interface goes: not held to it
+/// (JassHelper's "this will not allow you to validate the function"),
+/// built all the same; `I.f` is held to it.
+#[test]
+fn a_function_s_name_alone_is_not_held_to_the_interface() {
+    let src = r#"// vJASS
+library F
+    function interface Op takes nothing returns nothing
+    function Other takes integer x returns boolean
+        return true
+    endfunction
+    function Use takes Op o returns nothing
+    endfunction
+    function Go takes nothing returns nothing
+        call Use(Other)
+    endfunction
+endlibrary
+"#;
+    build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+/// A static method's `local Parent this`: a bare name is the struct the
+/// method is of, as JassHelper's implicit `this` finds it.
+#[test]
+fn a_bare_name_is_the_method_s_struct_s() {
+    let src = r#"// vJASS
+library F
+    interface I
+        integer state
+    endinterface
+    struct S extends I
+        integer own
+        method go takes integer x returns nothing
+        endmethod
+        static method on takes nothing returns nothing
+            local I this = 1
+            call go(2)
+            set own = 3
+        endmethod
+    endstruct
+endlibrary
+"#;
+    let out = build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(out.contains("call s__S_go(this, 2)") && out.contains("set s__S_own[this] = 3"), "{out}");
+}
+
+/// A sized array member of a struct type, bare in a method: its element,
+/// a method of it, set.
+#[test]
+fn a_sized_member_s_element_bare() {
+    let src = r#"// vJASS
+library F
+    globals
+        constant integer MAX = 10
+    endglobals
+    struct E
+        method end takes nothing returns nothing
+        endmethod
+    endstruct
+    struct A
+        private E items[MAX]
+        integer count
+        method clear takes nothing returns nothing
+            if integer(items[count]) > 0 then
+                call items[count].end()
+                set items[count] = 0
+                items[count].end()
+                items[count] = 0
+            endif
+        endmethod
+    endstruct
+endlibrary
+"#;
+    build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+/// A struct's static 2D array (a global of the struct, as JassHelper
+/// makes it).
+#[test]
+fn a_static_two_dimensional_member() {
+    let src = r#"// vJASS
+library F
+    struct E
+        private static integer array grid[5][2]
+        static method put takes integer i returns integer
+            set grid[i][1] = 7
+            return grid[i][1]
+        endmethod
+    endstruct
+endlibrary
+"#;
+    let out = build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(out.contains("set s__E_grid[i * 2 + 1] = 7"), "{out}");
+}
+
+/// Private functions of a name in two scopes: each `function F` its
+/// scope's.
+#[test]
+fn private_functions_of_a_name_in_scopes() {
+    let src = r#"// vJASS
+scope A initializer Init
+    private function Start takes nothing returns nothing
+    endfunction
+    private function Init takes nothing returns nothing
+        call ExecuteFunc("x")
+        call TimerStart(CreateTimer(), 1, false, function Start)
+    endfunction
+endscope
+scope B initializer Init
+    private function Start takes nothing returns nothing
+    endfunction
+    private function Init takes nothing returns nothing
+        call TimerStart(CreateTimer(), 1, false, function Start)
+    endfunction
+endscope
+"#;
+    let out = build(&[("s.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(out.contains("function A__Start") && out.contains("function B__Start") && !out.contains("function Start)"), "{out}");
+}
+
+/// A member and a global of a name: in the struct's methods, the member
+/// (JassHelper's implicit `this`; the struct the innermost scope).
+#[test]
+fn a_member_over_a_global_of_its_name() {
+    let src = r#"// vJASS
+globals
+    integer array count
+endglobals
+struct S
+    integer count
+    method up takes nothing returns nothing
+        set count = count + 1
+    endmethod
+endstruct
+"#;
+    let out = build(&[("s.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(out.contains("set s__S_count[this] = s__S_count[this] + 1"), "{out}");
+}
+
+/// In a struct's methods its method by its name alone, before a function
+/// of the name: called, and as a value where a function interface goes.
+#[test]
+fn a_struct_s_method_by_its_name_alone() {
+    let src = r#"// vJASS
+library F
+    function interface Step takes nothing returns nothing
+    function Damage takes integer a, integer b returns nothing
+    endfunction
+    struct T
+        static method run takes Step s returns nothing
+        endmethod
+        private method Damage takes nothing returns nothing
+        endmethod
+        private static method Update takes nothing returns nothing
+        endmethod
+        method go takes nothing returns nothing
+            call Damage()
+            call run(Update)
+        endmethod
+    endstruct
+endlibrary
+"#;
+    let out = build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(out.contains("call s__T_Damage(this)"), "{out}");
+}
+
+/// A field's default naming a static member alone (`curTime = MaxTime`).
+#[test]
+fn a_default_naming_a_static_member() {
+    let src = r#"// vJASS
+struct P
+    private static real MaxTime = 10.0
+    private real curTime = MaxTime * 2
+endstruct
+"#;
+    let out = build(&[("p.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(out.contains("set s__P_curTime[this] = s__P_MaxTime * 2"), "{out}");
+}

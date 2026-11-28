@@ -312,7 +312,13 @@ impl Reader<'_> {
                 j::StructMember::Field(g) => fields.push(Field {
                     name: g.name.clone(),
                     ty: g.type_name.clone(),
-                    array: g.is_array.then(|| g.size.as_ref().map(|e| self.expr(e))),
+                    array: g.is_array.then(|| {
+                        g.size.as_ref().map(|w| match &g.height {
+                            Some(h) => Expr::binary(self.expr(w), BinOp::Mul, self.expr(h)),
+                            None => self.expr(w),
+                        })
+                    }),
+                    dims: g.size.as_ref().zip(g.height.as_ref()).map(|(w, h)| (self.expr(w), self.expr(h))),
                     is_static: g.modifiers.is_static,
                     constant: g.is_constant,
                     readonly: g.modifiers.is_readonly,

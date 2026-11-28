@@ -181,6 +181,7 @@ impl Reader<'_> {
                         name: v.name.clone(),
                         ty: v.type_name.clone(),
                         array,
+                        dims: None,
                         is_static: v.modifiers.is_static,
                         constant: v.modifiers.is_constant,
                         readonly: v.modifiers.is_readonly,

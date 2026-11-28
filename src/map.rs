@@ -200,13 +200,18 @@ pub fn used_names(m: &Module) -> std::collections::HashSet<String> {
             out.insert(n.clone());
         }
     };
-    for f in &m.functions {
-        each_expr(&f.body, &mut name);
+    // Functions, and the methods of structs and modules (the code not
+    // lowered yet), their fields' defaults.
+    let methods: Vec<&Vec<Stmt>> = m.structs.iter().flat_map(|s| s.methods.iter()).chain(m.mixins.iter().flat_map(|x| x.methods.iter())).map(|me| &me.function.body).collect();
+    let bodies: Vec<&Vec<Stmt>> = m.functions.iter().map(|f| &f.body).chain(methods).collect();
+    for b in &bodies {
+        each_expr(b, &mut name);
     }
-    let inits: Vec<Stmt> = m.globals.iter().filter_map(|g| g.init.clone()).map(|e| Stmt::Return { value: Some(e), line: 0 }).collect();
+    let defaults = m.structs.iter().flat_map(|s| s.fields.iter()).chain(m.mixins.iter().flat_map(|x| x.fields.iter())).filter_map(|f| f.init.clone());
+    let inits: Vec<Stmt> = m.globals.iter().filter_map(|g| g.init.clone()).chain(defaults).map(|e| Stmt::Return { value: Some(e), line: 0 }).collect();
     each_expr(&inits, &mut name);
-    for f in &m.functions {
-        collect_sets(&f.body, &mut out);
+    for b in &bodies {
+        collect_sets(b, &mut out);
     }
     out
 }

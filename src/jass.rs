@@ -918,29 +918,58 @@ fn retarget(body: &mut [Stmt], to: &HashMap<String, String>) {
 fn hoist_locals(mut f: Function) -> Function {
     let lead = f.body.iter().take_while(|s| matches!(s, Stmt::Local { .. })).count();
     let mut top: Vec<Stmt> = f.body.drain(..lead).collect();
-    fn lift(body: Vec<Stmt>, top: &mut Vec<Stmt>) -> Vec<Stmt> {
+    // A name declared again (cJass's blocks, each its own): of the same
+    // type, the one there is; of another, a name of its own for the rest
+    // of its block (`cam__2`), as AdicHelper's `cjlocgn_` names are.
+    fn lift(mut body: Vec<Stmt>, top: &mut Vec<Stmt>, params: &[(String, String)]) -> Vec<Stmt> {
         let mut out = Vec::new();
-        for s in body {
+        let mut k = 0;
+        while k < body.len() {
+            let s = body[k].clone();
+            k += 1;
             match s {
-                Stmt::Local { ty, name, array, init, line } => {
-                    top.push(Stmt::Local { ty, name: name.clone(), array, init: None, line });
+                Stmt::Local { ty, mut name, array, init, line } => {
+                    // A parameter of the name is one declared too.
+                    let had = top
+                        .iter()
+                        .find_map(|t| match t {
+                            Stmt::Local { ty: t2, name: n2, array: a2, .. } if *n2 == name => Some((t2.clone(), *a2)),
+                            _ => None,
+                        })
+                        .or_else(|| params.iter().find(|(n, _)| *n == name).map(|(_, t)| (t.clone(), false)));
+                    match had {
+                        Some((t2, a2)) if t2 == ty && a2 == array => {}
+                        Some(_) => {
+                            let mut n = 2;
+                            while top.iter().any(|t| matches!(t, Stmt::Local { name: x, .. } if *x == format!("{name}__{n}"))) || params.iter().any(|(x, _)| *x == format!("{name}__{n}")) {
+                                n += 1;
+                            }
+                            let new = format!("{name}__{n}");
+                            let to: HashMap<String, String> = [(name.clone(), new.clone())].into_iter().collect();
+                            crate::uglify::rename_locals_in(&mut body[k..], &to);
+                            name = new;
+                            top.push(Stmt::Local { ty, name: name.clone(), array, init: None, line });
+                        }
+                        None => top.push(Stmt::Local { ty, name: name.clone(), array, init: None, line }),
+                    }
                     if let Some(value) = init {
                         out.push(Stmt::Set { name, index: None, value, line });
                     }
                 }
                 Stmt::If { branches, otherwise, line } => out.push(Stmt::If {
-                    branches: branches.into_iter().map(|(c, b)| (c, lift(b, top))).collect(),
-                    otherwise: otherwise.map(|b| lift(b, top)),
+                    branches: branches.into_iter().map(|(c, b)| (c, lift(b, top, params))).collect(),
+                    otherwise: otherwise.map(|b| lift(b, top, params)),
                     line,
                 }),
-                Stmt::Loop { body, line } => out.push(Stmt::Loop { body: lift(body, top), line }),
+                Stmt::Loop { body, line } => out.push(Stmt::Loop { body: lift(body, top, params), line }),
                 other => out.push(other),
             }
         }
         out
     }
     let rest = std::mem::take(&mut f.body);
-    let rest = lift(rest, &mut top);
+    let params: Vec<(String, String)> = f.sig.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+    let rest = lift(rest, &mut top, &params);
     top.extend(rest);
     f.body = top;
     f
