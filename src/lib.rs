@@ -17,6 +17,7 @@ pub mod string_hash;
 pub mod placed;
 pub mod preprocess;
 pub mod cjass;
+pub mod cjass_lib;
 pub mod cjass_syntax;
 pub mod structs;
 pub mod tables;

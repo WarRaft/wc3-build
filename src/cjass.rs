@@ -25,6 +25,9 @@
 //! - `enum`: `enum [(name)] { A, B }`, `enum [(name)]` ... `endenum`: the
 //!   names defined as integers, each named enum counting from 0, the
 //!   unnamed ones counting on together.
+//! - `stdlib`: cJass's library ([`crate::cjass_lib`]) for an `include`
+//!   the project has no file for; its `cj_print.j` included, the format
+//!   functions made into strings.
 
 use std::collections::{HashMap, HashSet};
 
@@ -39,6 +42,9 @@ pub struct Options<'a> {
     /// Is cJass's feature on (`parser_rs::settings::Settings::cjass_feature`).
     pub feature: &'a dyn Fn(&str) -> bool,
     pub include: &'a Include<'a>,
+    /// The game's scripts (`Scripts\common.j`, `Scripts\Blizzard.j`), for
+    /// the library files made of them.
+    pub game: &'a dyn Fn(&str) -> Option<String>,
     /// `DEBUG`'s value.
     pub debug: bool,
     /// `DATE`'s and `TIME`'s (`yyyy.mm.dd`, `hh:mm:ss`).
@@ -80,6 +86,8 @@ struct Run<'a> {
     counter: usize,
     enums: HashMap<Option<String>, i64>,
     funcname: String,
+    /// Is the library's `cj_print.j` included.
+    print: bool,
     made: Made,
     /// The lines made, before cJass's syntax is written as JASS's.
     out: Vec<Line>,
@@ -87,7 +95,7 @@ struct Run<'a> {
 
 /// Preprocesses the file `name` (its `text`).
 pub fn preprocess(name: &str, text: &str, o: &Options) -> Made {
-    let mut run = Run { o, macros: HashMap::new(), special: Vec::new(), guards: HashSet::new(), stack: Vec::new(), counter: 0, enums: HashMap::new(), funcname: String::new(), made: Made::default(), out: Vec::new() };
+    let mut run = Run { o, macros: HashMap::new(), special: Vec::new(), guards: HashSet::new(), stack: Vec::new(), counter: 0, enums: HashMap::new(), funcname: String::new(), print: false, made: Made::default(), out: Vec::new() };
     run.file(name, text, None);
     // cJass's syntax written as JASS's (`cjass_syntax`).
     let lines = std::mem::take(&mut run.out);
@@ -249,8 +257,10 @@ impl Run<'_> {
                         Some(path) => {
                             let path = path.replace("\\\\", "\\");
                             let from = at.file.clone();
-                            match (self.o.include)(&from, &path) {
+                            let found = (self.o.include)(&from, &path).or_else(|| if self.on("stdlib") { crate::cjass_lib::file(&path, self.o.game) } else { None });
+                            match found {
                                 Some((name, text)) => {
+                                    self.print |= crate::cjass_lib::is_print(&name);
                                     let e = self.made.map.expansion(Expansion { name: format!("include \"{path}\""), defined: Spelling::new(&name, 1, 1), used: at.clone(), parent });
                                     self.file(&name, &text, Some(e));
                                 }
@@ -292,7 +302,12 @@ impl Run<'_> {
             }
             for made in self.expand(line, parent, &mut Vec::new(), 0) {
                 self.note_function(&made.text);
-                let made = self.paste(&made);
+                let mut made = self.paste(&made);
+                if self.print {
+                    let (formatted, errors) = crate::cjass_lib::format_calls(&made);
+                    made = formatted;
+                    self.made.errors.extend(errors);
+                }
                 self.out.push(made);
             }
         }
@@ -699,7 +714,7 @@ impl Made {
 /// The arguments of a call whose `(` is at column `open` of `chars`: each
 /// one's columns (from, to), and the column past its `)`; split at commas
 /// outside parentheses, strings and rawcodes.
-fn arguments(chars: &[char], open: usize) -> Option<(Vec<(usize, usize)>, usize)> {
+pub(crate) fn arguments(chars: &[char], open: usize) -> Option<(Vec<(usize, usize)>, usize)> {
     let mut depth = 0;
     let mut args = Vec::new();
     let mut start = open + 1;
