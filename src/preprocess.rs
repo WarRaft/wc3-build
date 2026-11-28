@@ -11,9 +11,8 @@
 //!   lines left out where they're written; `textmacro_once`: one that may
 //!   be declared again (the first is kept). Two of a name are an error.
 //! - `//! runtextmacro [optional] NAME("x", "y")`: the macro's lines in
-//!   its place, each `$a$` the argument given for `a`, its own
-//!   `runtextmacro`s run too; `optional`: nothing when there's no such
-//!   macro.
+//!   its place, each `$a$` the argument given for `a`; `optional`: nothing
+//!   when there's no such macro. None in a textmacro (JassHelper's).
 //! - `//! novjass` ... `//! endnovjass`: left out.
 //! - `//! external NAME args`, `//! externalblock [extension=x] NAME args`
 //!   ... `//! i line` ... `//! endexternalblock`: a tool to run on the map
@@ -345,6 +344,8 @@ pub fn expand_lenient(files: &[(&str, &str)], import: &Import) -> (Vec<Expanded>
                                 break;
                             }
                             Some("textmacro" | "textmacro_once") => errors.push(error(name, j + 1, format!("a textmacro in the textmacro {mname} (line {}): textmacros don't nest", i + 1))),
+                            // JassHelper's: "runtextmacro inside a textmacro is not allowed".
+                            Some("runtextmacro") => errors.push(error(name, j + 1, format!("a runtextmacro in the textmacro {mname} (line {}): JassHelper runs none there", i + 1))),
                             _ => {}
                         }
                         body.push(written(l, j + 1));

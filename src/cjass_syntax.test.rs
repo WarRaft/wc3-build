@@ -88,19 +88,19 @@ fn several_arrays_in_one_declaration() {
 /// `type name[]`: an array (AdicHelper's, as a map it saved has it).
 #[test]
 fn arrays_as_c_declares_them() {
-    let lines: Vec<Line> = ["unit Hero[]", "    private integer a[], b", "integer array c[10]", "set d[] = 1", "local real e[ ] // x"].iter().enumerate().map(|(i, l)| Line::written(l, Spelling::new("a.j", i + 1, 1), None)).collect();
+    let lines: Vec<Line> = ["unit Hero[]", "    private integer a[], b", "integer array c[10]", "set d[] = 1", "local real e[ ] // x", "unit Snakes[ MAX ]", "set f[1] = 2", "private static unit array B[] // c"].iter().enumerate().map(|(i, l)| Line::written(l, Spelling::new("a.j", i + 1, 1), None)).collect();
     let (out, _) = translate(lines, &|_| true);
     let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(text, ["unit array Hero", "    private integer array a", "    private integer b", "integer array c[10]", "set d[] = 1", "local real array e // x"]);
+    assert_eq!(text, ["unit array Hero", "    private integer array a", "    private integer b", "integer array c[10]", "set d[] = 1", "local real array e // x", "unit array Snakes[ MAX ]", "set f[1] = 2", "private static unit array B // c"]);
 }
 
 /// An element's increment: `a[i]++`, `++a[i]`.
 #[test]
 fn an_element_s_increment() {
-    let lines: Vec<Line> = ["    statistics_int[ 0 ]++", "x = ++a[i + 1] * 2"].iter().enumerate().map(|(i, l)| Line::written(l, Spelling::new("a.j", i + 1, 1), None)).collect();
+    let lines: Vec<Line> = ["    statistics_int[ 0 ]++", "x = ++a[i + 1] * 2", "    n++   // count", "list[i].key--"].iter().enumerate().map(|(i, l)| Line::written(l, Spelling::new("a.j", i + 1, 1), None)).collect();
     let (out, _) = translate(lines, &|_| true);
     let text: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(text, ["    set statistics_int[ 0 ] = statistics_int[ 0 ] + 1", "set a[i + 1] = a[i + 1] + 1", "x = a[i + 1] * 2"]);
+    assert_eq!(text, ["    set statistics_int[ 0 ] = statistics_int[ 0 ] + 1", "set a[i + 1] = a[i + 1] + 1", "x = a[i + 1] * 2", "    set n = n + 1 // count", "set list[i].key = list[i].key - 1"]);
 }
 
 /// `if c` without `then` (nor a brace): with it.

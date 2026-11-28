@@ -629,33 +629,41 @@ fn increments(line: &Line) -> (Line, Vec<Line>, Vec<Line>) {
             let op = c;
             // Postfix: a name right before it, or an element (`a[i]++`,
             // its index read twice, as `+=`'s).
+            // Names, members and elements, back to where they start
+            // (`list[i].key--`).
             let mut s = i;
-            while s > 0 && chars[s - 1] == ']' {
-                let mut depth = 0;
-                let mut k = s;
-                while k > 0 {
-                    k -= 1;
-                    match chars[k] {
-                        ']' => depth += 1,
-                        '[' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if depth != 0 {
-                    break;
-                }
-                s = k;
-                while s > 0 && chars[s - 1] == ' ' {
+            loop {
+                let before = s;
+                while s > 0 && name_char(chars[s - 1]) {
                     s -= 1;
                 }
-            }
-            while s > 0 && name_char(chars[s - 1]) {
-                s -= 1;
+                if s > 0 && chars[s - 1] == ']' {
+                    let mut depth = 0;
+                    let mut k = s;
+                    while k > 0 {
+                        k -= 1;
+                        match chars[k] {
+                            ']' => depth += 1,
+                            '[' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if depth != 0 {
+                        break;
+                    }
+                    s = k;
+                    while s > 0 && chars[s - 1] == ' ' {
+                        s -= 1;
+                    }
+                }
+                if s == before {
+                    break;
+                }
             }
             if s < i && chars[s].is_ascii_alphabetic() || s < i && chars[s] == '_' || s < i && chars[s] == '.' {
                 let name = part(line, s + 1, i + 1);
@@ -704,7 +712,11 @@ fn increments(line: &Line) -> (Line, Vec<Line>, Vec<Line>) {
     }
     out.push_part(line, from, chars.len() + 1);
     // `a++` alone: its set is the statement.
-    let rest = out.text.trim();
+    // Its code, a comment after it aside.
+    let out_chars: Vec<char> = out.text.chars().collect();
+    let comment_at = code_end(&out_chars);
+    let rest_owned: String = out_chars[..comment_at].iter().collect();
+    let rest = rest_owned.trim();
     let operand = |l: &Line| l.text.strip_prefix("set ").and_then(|t| t.split(" = ").next()).map(str::to_string);
     let alone = before.first().or(after.first()).and_then(operand).is_some_and(|o| o == rest);
     if before.len() + after.len() == 1 && !rest.is_empty() && alone {
@@ -713,6 +725,11 @@ fn increments(line: &Line) -> (Line, Vec<Line>, Vec<Line>) {
         let lead = line.text.chars().take_while(|c| c.is_whitespace()).count();
         l.push_part(line, 1, lead + 1);
         l.push_part(&only, 1, only.text.chars().count() + 1);
+        // The comment after it, as written.
+        if comment_at < out_chars.len() {
+            l.push(" ", where_of(line), None);
+            l.push_part(&out, comment_at + 1, out_chars.len() + 1);
+        }
         return (l, Vec::new(), Vec::new());
     }
     (out, before, after)
@@ -720,7 +737,7 @@ fn increments(line: &Line) -> (Line, Vec<Line>, Vec<Line>) {
 
 /// `[modifiers] type name[]`: `type array name`, as an AdicHelper newer
 /// than 1.4.1.5 (its source) writes it (a map it saved: `unit Hero[]` made `unit array
-/// Hero`); a size in the brackets is vJASS's, left as it is.
+/// Hero`); `type name[N]` vJASS's sized array, `type array name[N]`.
 fn c_array(line: &Line) -> Line {
     let chars: Vec<char> = line.text.chars().collect();
     let code = code_end(&chars);
@@ -729,14 +746,19 @@ fn c_array(line: &Line) -> Line {
         return line.clone();
     }
     let Some(open) = chars[..end - 1].iter().rposition(|c| *c == '[') else { return line.clone() };
-    if chars[open + 1..end - 1].iter().any(|c| !c.is_whitespace()) {
-        return line.clone();
-    }
+    let sized = chars[open + 1..end - 1].iter().any(|c| !c.is_whitespace());
     let name_end = chars[..open].iter().rposition(|c| !c.is_whitespace()).map_or(0, |k| k + 1);
     let ident = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
     let name_start = chars[..name_end].iter().rposition(|c| !ident(c)).map_or(0, |k| k + 1);
     let words: Vec<String> = chars[..name_start].iter().collect::<String>().split_whitespace().map(String::from).collect();
     let lead = words.iter().take_while(|w| matches!(w.as_str(), "local" | "constant" | "private" | "public" | "static" | "readonly")).count();
+    // `type array name[]`: the brackets left out.
+    let arrayed = words.len() == lead + 2 && words[lead + 1] == "array";
+    if arrayed && !sized && name_start < name_end {
+        let mut out = part(line, 1, name_end + 1);
+        out.push_part(line, end + 1, chars.len() + 1);
+        return out;
+    }
     // One type before the name, nothing else (`set a[] = ...` isn't one).
     if name_start == name_end || words.len() != lead + 1 || STATEMENTS.contains(&words[lead].as_str()) || !words[lead].chars().all(|c| ident(&c)) {
         return line.clone();
@@ -745,6 +767,10 @@ fn c_array(line: &Line) -> Line {
     let mut out = part(line, 1, name_start + 1);
     out.push("array ", at, None);
     out.push_part(line, name_start + 1, name_end + 1);
+    // `[N]`: vJASS's sized array, its size kept.
+    if sized {
+        out.push_part(line, open + 1, end + 1);
+    }
     out.push_part(line, end + 1, chars.len() + 1);
     out
 }
