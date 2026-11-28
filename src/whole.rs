@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use crate::from_jass::{Source, module_with};
+use crate::from_jass::Source;
 use crate::ir::{Error, Module, Origin};
 use crate::map::{GameData, Map};
 use crate::objects::Objects;
@@ -121,7 +121,15 @@ pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
     // The code first: what it uses names the placed things it needs.
     // All of it at once: JassHelper's textmacros run across files.
     let sources: Vec<(Source, jass_rs::Dialect)> = input.code.iter().map(|c| (Source { name: &c.name, text: &c.text }, c.dialect)).collect();
-    let code = module_with(&sources, input.import)?;
+    // The game's declarations: an overload's arguments' types by them.
+    let game_declared: Vec<jass_rs::names::Declarations> = ["Scripts\\common.j", "Scripts\\Blizzard.j"]
+        .iter()
+        .filter_map(|n| read(n))
+        .filter_map(|b| jass_rs::parse(&String::from_utf8_lossy(&b)).ok())
+        .map(|p| jass_rs::names::Declarations::of(&p))
+        .collect();
+    let env: Vec<&jass_rs::names::Declarations> = game_declared.iter().collect();
+    let code = crate::from_jass::module_with_env(&sources, input.import, &env)?;
     let externals = code.externals.clone();
     let used: HashSet<String> = crate::map::used_names(&code);
     let duration = |f: &str| read(f).and_then(|b| crate::audio::duration_ms(&b));

@@ -45,21 +45,53 @@ pub fn module_as(files: &[Source], dialect: jass_rs::Dialect) -> Result<Module, 
 /// first ([`crate::preprocess`]: macros, `novjass`, imports found by
 /// `import`); what's said of the code is said of the lines written.
 pub fn module_with(files: &[(Source, jass_rs::Dialect)], import: &crate::preprocess::Import) -> Result<Module, Vec<Error>> {
+    module_with_env(files, import, &[])
+}
+
+/// [`module_with`], with `env` the game's declarations (`common.j`,
+/// `Blizzard.j`): extended JASS's overloads are named apart for the game
+/// ([`jass_rs::names::rename_overloads`]), each call the overload its
+/// arguments fit, the types they extend known by the game's too.
+pub fn module_with_env(files: &[(Source, jass_rs::Dialect)], import: &crate::preprocess::Import, env: &[&jass_rs::names::Declarations]) -> Result<Module, Vec<Error>> {
     let given: Vec<(&str, &str)> = files.iter().map(|(f, _)| (f.name, f.text)).collect();
     let expanded = crate::preprocess::expand(&given, import)?;
     let mut m = Module::default();
     let mut errors = Vec::new();
-    for (k, e) in expanded.iter().enumerate() {
+    // Every file read first: overloads are known across files.
+    let dialect_of = |k: usize| {
         // An imported file: the dialect of the file it came from at first.
         let mut root = k;
         while let Some(by) = expanded[root].imported_by {
             root = by;
         }
-        let dialect = files.get(root).map_or(jass_rs::Dialect::VJass, |(_, d)| *d);
+        files.get(root).map_or(jass_rs::Dialect::VJass, |(_, d)| *d)
+    };
+    let mut programs: Vec<Option<Result<jass_rs::ast::Program, jass_rs::ParseError>>> = expanded
+        .iter()
+        .enumerate()
+        .map(|(k, e)| (!e.name.to_ascii_lowercase().ends_with(".zn")).then(|| jass_rs::parse_with(&e.text, dialect_of(k))))
+        .collect();
+    let mut all = jass_rs::names::Declarations::default();
+    for p in programs.iter().flatten().flatten() {
+        all.extend(&jass_rs::names::Declarations::of(p));
+    }
+    for d in env {
+        all.extend(d);
+    }
+    if all.overloads.values().any(|v| v.len() > 1) {
+        for p in programs.iter_mut().flatten().flatten() {
+            jass_rs::names::rename_overloads(p, &[&all]);
+        }
+    }
+    for (k, e) in expanded.iter().enumerate() {
         let f = Source { name: &e.name, text: &e.text };
         let mut one = Module::default();
         let mut errs = Vec::new();
-        one_file(&mut one, &f, dialect, &mut errs);
+        match programs[k].take() {
+            Some(Ok(p)) => add(&mut one, &f, &p, &mut errs),
+            Some(Err(err)) => errs.push(Error { origin: Origin { file: f.name.into(), line: err.line }, message: err.message }),
+            None => one_file(&mut one, &f, dialect_of(k), &mut errs),
+        }
         // Back to the lines written.
         // (Past the last, as an error at the end of a file can be: the last.)
         let line = |l: usize| if l == 0 { 0 } else { e.lines.get(l - 1).or(e.lines.last()).copied().unwrap_or(l) };
