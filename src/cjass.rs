@@ -81,12 +81,21 @@ struct Run<'a> {
     enums: HashMap<Option<String>, i64>,
     funcname: String,
     made: Made,
+    /// The lines made, before cJass's syntax is written as JASS's.
+    out: Vec<Line>,
 }
 
 /// Preprocesses the file `name` (its `text`).
 pub fn preprocess(name: &str, text: &str, o: &Options) -> Made {
-    let mut run = Run { o, macros: HashMap::new(), special: Vec::new(), guards: HashSet::new(), stack: Vec::new(), counter: 0, enums: HashMap::new(), funcname: String::new(), made: Made::default() };
+    let mut run = Run { o, macros: HashMap::new(), special: Vec::new(), guards: HashSet::new(), stack: Vec::new(), counter: 0, enums: HashMap::new(), funcname: String::new(), made: Made::default(), out: Vec::new() };
     run.file(name, text, None);
+    // cJass's syntax written as JASS's (`cjass_syntax`).
+    let lines = std::mem::take(&mut run.out);
+    let (lines, errors) = crate::cjass_syntax::translate(lines, o.feature);
+    run.made.errors.extend(errors);
+    for l in &lines {
+        run.made.map.push_line(l);
+    }
     run.made
 }
 
@@ -284,7 +293,7 @@ impl Run<'_> {
             for made in self.expand(line, parent, &mut Vec::new(), 0) {
                 self.note_function(&made.text);
                 let made = self.paste(&made);
-                self.made.map.push_line(&made);
+                self.out.push(made);
             }
         }
         if !conds.is_empty() {

@@ -29,7 +29,8 @@ fn macros_with_and_without_arguments() {
 fn a_value_of_several_lines_stringize_and_paste() {
     let (t, e) = run("define register_func(type) = {\n    nothing func_##type (type t) {\n        BJDebugMsg(`type`)\n    }\n}\nregister_func(real)\n");
     assert!(e.is_empty(), "{e:?}");
-    assert_eq!(t, "nothing func_real (real t) {\n    BJDebugMsg(\"real\")\n}\n");
+    // The macro makes cJass's syntax: written as JASS's after it's expanded.
+    assert_eq!(t, "function func_real takes real t returns nothing\n    BJDebugMsg(\"real\")\nendfunction\n");
 }
 
 #[test]
@@ -109,3 +110,4 @@ fn a_feature_off_leaves_its_lines() {
     let (t, _, _) = run_with(&[("a.j", "define X = 1\ncall F(X)\n")], &off);
     assert_eq!(t, "define X = 1\ncall F(X)\n");
 }
+
