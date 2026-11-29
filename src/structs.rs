@@ -340,7 +340,8 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, errors: &mut Vec
                     None
                 }),
                 Some(None) if !f.is_static => {
-                    err(errors, &format!("field {}, an array without a size", f.name));
+                    // Not vJASS (JassHelper: "Expected [size]."): an instance's array has a size.
+                    errors.push(Error { origin: s.origin.clone(), message: format!("struct {}: field {} is an array of each instance's: it needs its size (`... array {}[10]`; a static one needs none)", s.name, f.name, f.name) });
                     None
                 }
                 _ => None,
