@@ -653,7 +653,10 @@ fn sounds(s: &w3s_rs::Sounds, game: &GameData, duration: &dyn Fn(&str) -> Option
                 ],
             ),
         ));
-        let label = game.sound_labels.get(&snd.file.to_lowercase());
+        // Its label: the file's own (version 2 and 3, Reforged's), else
+        // the one the game's tables have for its file.
+        let own = snd.reforged.as_ref().map(|r| &r.label).filter(|l| !l.is_empty());
+        let label = own.or_else(|| game.sound_labels.get(&snd.file.to_lowercase()));
         if let Some(label) = label {
             b.push(Stmt::call("SetSoundParamsFromLabel", vec![me(), Expr::string(label)]));
         }

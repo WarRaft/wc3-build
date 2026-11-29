@@ -128,3 +128,19 @@ fn names_used_in_struct_methods() {
     let used = used_names(&m);
     assert!(used.contains("gg_unit_hfoo_0001") && used.contains("gg_unit_hpea_0002"), "{used:?}");
 }
+
+/// A Reforged sound file's own label (version 3): its parameters from it,
+/// the game's tables not having its file (`.flac`).
+#[test]
+fn a_sound_s_own_label() {
+    let game = GameData::default();
+    let mut s = w3s_rs::Sound::new("gg_snd_Pact", "Abilities/Spells/Undead/DeathPact/DeathPactTargetBirth1.flac");
+    s.eax = "SpellsEAX".into();
+    s.reforged = Some(w3s_rs::Reforged { label: "DeathPactTarget".into(), ..Default::default() });
+    let sounds = w3s_rs::Sounds { version: 3, sounds: vec![s] };
+    let info = Info::default();
+    let duration = |_: &str| None;
+    let map = Map { info: &info, variables: &[], initialization: &[], regions: None, cameras: None, sounds: Some(&sounds), duration: &duration, doodads: None, units: None, objects: &Default::default(), used: &Default::default() };
+    let out = crate::jass::build(&start(&map, &game).unwrap()).unwrap();
+    assert!(out.contains("call SetSoundParamsFromLabel(gg_snd_Pact, \"DeathPactTarget\")"), "{out}");
+}
