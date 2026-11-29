@@ -2,7 +2,12 @@
 //! script (`SetSoundDuration`), in milliseconds, rounded:
 //!
 //! - WAV: the size of its data over its bytes a second.
-//! - FLAC (Reforged's): its samples over its sample rate.
+//! - FLAC (Reforged's): its samples over its sample rate, cut down.
+//! - Ogg Vorbis (Reforged 3.0's): its last page's samples over its rate,
+//!   cut down: `DeathPactTargetBirth1.ogg` of 3.0.1 is 36051 samples at
+//!   22050 Hz (1634.97 ms), and Reforged's World Editor wrote 1634 for it
+//!   (Castle Revival's `war3map.lua`); FLAC taken as the same, no map's
+//!   number at hand to check it.
 //! - MP3: the file's size from its first frame, over the first frame's bit
 //!   rate, as if every frame had it. A file of variable bit rate whose
 //!   first frame is its Xing frame comes out longer than it plays, and a
@@ -17,9 +22,27 @@ pub fn duration_ms(bytes: &[u8]) -> Option<u32> {
         wav(bytes)
     } else if bytes.starts_with(b"fLaC") {
         flac(bytes)
+    } else if bytes.starts_with(b"OggS") {
+        ogg(bytes)
     } else {
         mp3(bytes)
     }
+}
+
+/// Ogg Vorbis (Reforged 3.0's sounds): the last page's granule position
+/// (its samples) over the identification header's sample rate, rounded.
+fn ogg(b: &[u8]) -> Option<u32> {
+    // The first page's packet: `\x01vorbis`, its rate at byte 12 of it.
+    let segments = usize::from(*b.get(26)?);
+    let packet = 27 + segments;
+    if b.get(packet..packet + 7)? != b"\x01vorbis" {
+        return None;
+    }
+    let rate = u32_le(b, packet + 12)?;
+    // The last page: the last `OggS` with a granule position set.
+    let last = (0..b.len().saturating_sub(27)).rev().find(|&i| &b[i..i + 4] == b"OggS")?;
+    let granule = u64::from_le_bytes(b.get(last + 6..last + 14)?.try_into().ok()?);
+    (rate > 0 && granule > 0 && granule != u64::MAX).then(|| (granule * 1000 / u64::from(rate)) as u32)
 }
 
 /// FLAC (Reforged's sounds): its `STREAMINFO`'s samples over its sample
@@ -34,7 +57,7 @@ fn flac(b: &[u8]) -> Option<u32> {
     }
     let rate = (u32::from(info[10]) << 12) | (u32::from(info[11]) << 4) | (u32::from(info[12]) >> 4);
     let samples = (u64::from(info[13] & 0x0F) << 32) | u64::from(u32::from_be_bytes(info[14..18].try_into().ok()?));
-    (rate > 0 && samples > 0).then(|| (samples as f64 * 1000.0 / f64::from(rate)).round() as u32)
+    (rate > 0 && samples > 0).then(|| (samples * 1000 / u64::from(rate)) as u32)
 }
 
 fn u32_le(b: &[u8], at: usize) -> Option<u32> {

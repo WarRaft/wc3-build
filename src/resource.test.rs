@@ -5,9 +5,9 @@ fn the_order_the_game_tries() {
     assert_eq!(candidates("Textures\\Some.blp", Kind::Texture), ["Textures\\Some.dds", "Textures\\Some.tga", "Textures\\Some.blp"]);
     assert_eq!(candidates("Textures\\Some", Kind::Texture), ["Textures\\Some.dds", "Textures\\Some.tga", "Textures\\Some.blp"]);
     assert_eq!(candidates("Units\\Footman.mdl", Kind::Model), ["Units\\Footman.mdx", "Units\\Footman.mdl"]);
-    assert_eq!(candidates("Sound\\A.wav", Kind::Sound), ["Sound\\A.flac", "Sound\\A.wav"]);
+    assert_eq!(candidates("Sound\\A.wav", Kind::Sound), ["Sound\\A.ogg", "Sound\\A.flac", "Sound\\A.wav"]);
     // Another extension of its kind's: as written first.
-    assert_eq!(candidates("Music\\Theme.mp3", Kind::Sound), ["Music\\Theme.mp3", "Music\\Theme.flac", "Music\\Theme.wav"]);
+    assert_eq!(candidates("Music\\Theme.mp3", Kind::Sound), ["Music\\Theme.mp3", "Music\\Theme.ogg", "Music\\Theme.flac", "Music\\Theme.wav"]);
     // A dot in a folder's name isn't the file's.
     assert_eq!(candidates("a.b\\Some", Kind::Model), ["a.b\\Some.mdx", "a.b\\Some.mdl"]);
     assert_eq!(Kind::of("x.BLP"), Some(Kind::Texture));

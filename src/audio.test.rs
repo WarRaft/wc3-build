@@ -61,5 +61,29 @@ fn flac_by_its_stream_info() {
     info[13] = ((samples >> 32) & 0xF) as u8;
     info[14..18].copy_from_slice(&(samples as u32).to_be_bytes());
     b.extend(info);
-    assert_eq!(duration_ms(&b), Some(1923));
+    assert_eq!(duration_ms(&b), Some(1922));
+}
+
+/// Ogg Vorbis (Reforged 3.0's): its last page's granule over its rate, cut
+/// down, as `DeathPactTargetBirth1.ogg` of 3.0.1 has them (36051 samples at
+/// 22050 Hz) and Reforged's World Editor's 1634 for it.
+#[test]
+fn ogg_by_its_last_page() {
+    let page = |granule: u64, packet: &[u8]| {
+        let mut p = b"OggS".to_vec();
+        p.extend([0, 0]);
+        p.extend(granule.to_le_bytes());
+        p.extend([0; 12]);
+        p.push(1);
+        p.push(packet.len() as u8);
+        p.extend(packet);
+        p
+    };
+    let mut id = b"\x01vorbis".to_vec();
+    id.extend([0, 0, 0, 0, 1]);
+    id.extend(22050u32.to_le_bytes());
+    id.extend([0; 13]);
+    let mut b = page(0, &id);
+    b.extend(page(36051, b"audio"));
+    assert_eq!(duration_ms(&b), Some(1634));
 }

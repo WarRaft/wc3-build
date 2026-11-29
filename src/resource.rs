@@ -5,7 +5,10 @@
 //!
 //! - a texture: `.dds`, `.tga`, `.blp`;
 //! - a model: `.mdx`, `.mdl`;
-//! - a sound: `.flac`, `.wav`.
+//! - a sound: `.ogg`, `.flac`, `.wav`. (The user's rule had `.flac`,
+//!   `.wav`; where `.ogg` goes no source says: Reforged 3.0's own sounds
+//!   are `.ogg` (64013 of them in 3.0.1), `.flac` (6610), `.wav` (14),
+//!   and that order, by how many, is taken.)
 //!
 //! Unlike the layers (the last found wins: a root's file over the game's),
 //! among the extensions the first found wins, whatever layer each is in:
@@ -28,7 +31,7 @@ impl Kind {
         match self {
             Kind::Texture => &[".dds", ".tga", ".blp"],
             Kind::Model => &[".mdx", ".mdl"],
-            Kind::Sound => &[".flac", ".wav"],
+            Kind::Sound => &[".ogg", ".flac", ".wav"],
         }
     }
 
