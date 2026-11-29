@@ -45,3 +45,21 @@ fn mp3_from_its_first_frame() {
     assert_eq!(duration_ms(&b), Some(516));
     assert_eq!(duration_ms(b"not a sound"), None);
 }
+
+/// FLAC (Reforged's): its STREAMINFO's samples over its rate. Made as
+/// `Buildings/Human/Farm/FarmDeath1.flac` of 3.0.1 has them (84796 samples
+/// at 44100 Hz: macOS's `afinfo` says 1.922812 s).
+#[test]
+fn flac_by_its_stream_info() {
+    let mut b = b"fLaC".to_vec();
+    b.extend([0x80, 0, 0, 34]);
+    let mut info = [0u8; 34];
+    let (rate, samples): (u32, u64) = (44100, 84796);
+    info[10] = (rate >> 12) as u8;
+    info[11] = (rate >> 4) as u8;
+    info[12] = ((rate & 0xF) << 4) as u8;
+    info[13] = ((samples >> 32) & 0xF) as u8;
+    info[14..18].copy_from_slice(&(samples as u32).to_be_bytes());
+    b.extend(info);
+    assert_eq!(duration_ms(&b), Some(1923));
+}

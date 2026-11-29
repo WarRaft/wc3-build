@@ -2,6 +2,7 @@
 //! script (`SetSoundDuration`), in milliseconds, rounded:
 //!
 //! - WAV: the size of its data over its bytes a second.
+//! - FLAC (Reforged's): its samples over its sample rate.
 //! - MP3: the file's size from its first frame, over the first frame's bit
 //!   rate, as if every frame had it. A file of variable bit rate whose
 //!   first frame is its Xing frame comes out longer than it plays, and a
@@ -9,10 +10,31 @@
 //!   bytes longer than it is: World Editor's numbers all the same (every
 //!   MP3 of The Castle, 78), which is what a map's script has.
 
-/// How long `bytes`, a WAV or MP3 file, plays: `None` when it's neither,
-/// or doesn't read.
+/// How long `bytes`, a WAV, FLAC or MP3 file, plays: `None` when it's
+/// none, or doesn't read.
 pub fn duration_ms(bytes: &[u8]) -> Option<u32> {
-    if bytes.starts_with(b"RIFF") { wav(bytes) } else { mp3(bytes) }
+    if bytes.starts_with(b"RIFF") {
+        wav(bytes)
+    } else if bytes.starts_with(b"fLaC") {
+        flac(bytes)
+    } else {
+        mp3(bytes)
+    }
+}
+
+/// FLAC (Reforged's sounds): its `STREAMINFO`'s samples over its sample
+/// rate, rounded.
+fn flac(b: &[u8]) -> Option<u32> {
+    // The first metadata block is STREAMINFO (type 0): 34 bytes after its
+    // 4-byte header; the sample rate's 20 bits at byte 10, the total
+    // samples' 36 bits ending at byte 18.
+    let info = b.get(8..8 + 34)?;
+    if b.get(4)? & 0x7F != 0 {
+        return None;
+    }
+    let rate = (u32::from(info[10]) << 12) | (u32::from(info[11]) << 4) | (u32::from(info[12]) >> 4);
+    let samples = (u64::from(info[13] & 0x0F) << 32) | u64::from(u32::from_be_bytes(info[14..18].try_into().ok()?));
+    (rate > 0 && samples > 0).then(|| (samples as f64 * 1000.0 / f64::from(rate)).round() as u32)
 }
 
 fn u32_le(b: &[u8], at: usize) -> Option<u32> {

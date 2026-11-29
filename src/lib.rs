@@ -16,6 +16,7 @@ pub mod dead_code;
 pub mod inline;
 pub mod string_hash;
 pub mod placed;
+pub mod resource;
 pub mod preprocess;
 pub mod cjass;
 pub mod cjass_lib;

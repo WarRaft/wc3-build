@@ -132,7 +132,8 @@ pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
     let code = crate::from_jass::module_with_env(&sources, input.import, &env)?;
     let externals = code.externals.clone();
     let used: HashSet<String> = crate::map::used_names(&code);
-    let duration = |f: &str| read(f).and_then(|b| crate::audio::duration_ms(&b));
+    // The sound's file as the game finds it (`.flac` before `.wav`).
+    let duration = |f: &str| crate::resource::find(f, crate::resource::Kind::Sound, |n| read(n)).and_then(|(_, b)| crate::audio::duration_ms(&b));
 
     let map = Map {
         info: &info,
