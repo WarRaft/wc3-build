@@ -85,8 +85,8 @@ impl Host for Mock {
 /// The program of vJASS `text`, or why it can't be made.
 fn compiled(text: &str) -> Result<Program, Vec<crate::ir::Error>> {
     let m = module(&[Source { name: "t.j", text }])?;
-    let common = module_as(&[Source { name: "common.j", text: COMMON }], jass_rs::Dialect::Jass).unwrap();
-    let blizzard = module_as(&[Source { name: "Blizzard.j", text: BLIZZARD }], jass_rs::Dialect::Jass).unwrap();
+    let common = module_as(&[Source { name: "common.j", text: COMMON }], jass_rs::Dialect::JassVm).unwrap();
+    let blizzard = module_as(&[Source { name: "Blizzard.j", text: BLIZZARD }], jass_rs::Dialect::JassVm).unwrap();
     let game = crate::from_jass::signatures(COMMON).into_iter().chain(crate::from_jass::signatures(BLIZZARD)).collect::<Vec<_>>();
     super::compiled(&m, &game, &common, &blizzard)
 }

@@ -56,7 +56,7 @@ pub fn module_strict(files: &[Source]) -> Result<Module, Vec<Error>> {
     let mut m = Module::default();
     let mut errors = Vec::new();
     for f in files {
-        match jass_rs::parse_with(f.text, jass_rs::Dialect::Jass) {
+        match jass_rs::parse_with(f.text, jass_rs::Dialect::JassVm) {
             Ok(p) => add(&mut m, f, &p, &mut errors),
             Err(err) => errors.push(Error { origin: Origin { file: f.name.into(), line: err.line }, message: err.message }),
         }
@@ -65,7 +65,7 @@ pub fn module_strict(files: &[Source]) -> Result<Module, Vec<Error>> {
 }
 
 /// [`module_with`], with `env` the game's declarations (`common.j`,
-/// `Blizzard.j`): extended JASS's overloads are named apart for the game
+/// `Blizzard.j`): jass-vm's overloads are named apart for the game
 /// ([`jass_rs::names::rename_overloads`]), each call the overload its
 /// arguments fit, the types they extend known by the game's too.
 pub fn module_with_env(files: &[(Source, jass_rs::Dialect)], import: &crate::preprocess::Import, env: &[&jass_rs::names::Declarations]) -> Result<Module, Vec<Error>> {
@@ -528,7 +528,7 @@ fn bin_op(op: j::BinOp) -> BinOp {
     }
 }
 
-/// Extended JASS's `+=`, `-=` (`op`): what's set is `target op value`
+/// jass-vm's `+=`, `-=` (`op`): what's set is `target op value`
 /// (`set x = x + (v)`, a target's index read twice, as Zinc's); `=`: the
 /// value.
 fn compound(target: Expr, op: Option<j::BinOp>, value: Expr) -> Expr {

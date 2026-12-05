@@ -1,4 +1,4 @@
-//! cJass's syntax (`CJASS.md`, section 2) written as extended JASS and
+//! cJass's syntax (`CJASS.md`, section 2) written as jass-vm and
 //! vJASS, as AdicHelper translates it, line by line, every piece made
 //! keeping where it's written (`parser_rs::expand`): the parser and the
 //! build read what this makes, and a problem in it is said where it's

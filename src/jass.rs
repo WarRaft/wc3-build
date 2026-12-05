@@ -225,8 +225,8 @@ fn game_scripts(options: &Options) -> Result<(crate::angelscript::Common, Module
     if options.common_j.is_empty() {
         return Err(vec![Error { origin: Origin::file("the build"), message: "AngelScript (script=as) needs the game's Scripts\\common.j: its natives are called in Jass::".into() }]);
     }
-    let common = module_as(&[Source { name: "common.j", text: &options.common_j }], jass_rs::Dialect::Jass)?;
-    let blizzard = if options.blizzard_j.is_empty() { Module::default() } else { module_as(&[Source { name: "Blizzard.j", text: &options.blizzard_j }], jass_rs::Dialect::Jass)? };
+    let common = module_as(&[Source { name: "common.j", text: &options.common_j }], jass_rs::Dialect::JassVm)?;
+    let blizzard = if options.blizzard_j.is_empty() { Module::default() } else { module_as(&[Source { name: "Blizzard.j", text: &options.blizzard_j }], jass_rs::Dialect::JassVm)? };
     Ok((crate::angelscript::Common::of(&common), blizzard))
 }
 
@@ -418,7 +418,7 @@ const KEPT_NAMES: &[&str] = &["integer", "real", "boolean", "string", "code", "h
 
 /// Every parameter and local named as a global variable, a function, a
 /// native or a type (`m`'s, the game's `game` functions) renamed
-/// (`x__l`): extended JASS lets a name be hidden anywhere, the game only a
+/// (`x__l`): jass-vm lets a name be hidden anywhere, the game only a
 /// global variable's, and a build that moves code (inlining) mustn't have
 /// a local take a global's place.
 fn unshadow(m: &mut Module, game: &[Signature]) {

@@ -369,7 +369,7 @@ Shape isn't built into JASS yet").
   of drops is written as itself whatever its level (Diablo III beta's of
   11 and 13); CruiserCommand's `war3map.j` writes one of level 50 as none
   (`-1`), which nothing in its files explains.
-- **Hidden names** (`jass::unshadow`, JASS only): extended JASS lets a
+- **Hidden names** (`jass::unshadow`, JASS only): jass-vm lets a
   parameter or a local take any name; the game, only a global
   variable's, and inlining mustn't have a local take a global's place.
   Every parameter and local named as a global, a function, a native, a

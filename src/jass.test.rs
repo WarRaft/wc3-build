@@ -191,7 +191,7 @@ fn globals_after_what_they_read_and_calls_into_main() {
     assert!(e[0].message.contains("reads itself"), "{e:?}");
 }
 
-/// Extended JASS hides any name; the game, only a global variable's. A
+/// jass-vm hides any name; the game, only a global variable's. A
 /// build renames every parameter and local named as a global, a function,
 /// a type or `alias` (`x__l`), so the output reads as strict JASS and a
 /// local never takes a global's place.

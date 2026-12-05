@@ -850,8 +850,8 @@ pub fn of(m: &Module, game: &[crate::ir::Signature], common_j: &str, blizzard_j:
     if common_j.is_empty() {
         return Err(vec![Error { origin: Origin::file("the build"), message: "the program for wc3-run's VM needs the game's Scripts\\common.j".into() }]);
     }
-    let common = module_as(&[Source { name: "common.j", text: common_j }], jass_rs::Dialect::Jass)?;
-    let blizzard = if blizzard_j.is_empty() { Module::default() } else { module_as(&[Source { name: "Blizzard.j", text: blizzard_j }], jass_rs::Dialect::Jass)? };
+    let common = module_as(&[Source { name: "common.j", text: common_j }], jass_rs::Dialect::JassVm)?;
+    let blizzard = if blizzard_j.is_empty() { Module::default() } else { module_as(&[Source { name: "Blizzard.j", text: blizzard_j }], jass_rs::Dialect::JassVm)? };
     Ok(compiled(m, game, &common, &blizzard)?.write())
 }
 
