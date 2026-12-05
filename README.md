@@ -156,8 +156,7 @@ Shape isn't built into JASS yet").
   preprocessor, nothing lowered; literals as jass-rs reads them;
   `ExecuteFunc` the game's native): what wc3-run runs instead of the
   game's VM when it loads a map. And a map's vJASS and Zinc
-  (`whole::Input::program`, a map's `[features]`
-  `jass=1`): the program wc3-run's VM runs (the file
+  (`whole::Input::program`, a map's `[jass] vm=1`): the program wc3-run's VM runs (the file
   `war3map.jvm` beside `war3map.j`, which the game still compiles: its
   `main` and `config`). The code is lowered with its classes kept, as for
   AngelScript, and compiled with the game's `common.j` and all of

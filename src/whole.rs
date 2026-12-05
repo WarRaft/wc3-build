@@ -61,7 +61,7 @@ pub struct Input<'a> {
     /// ([`crate::preprocess::Import`]).
     pub import: &'a crate::preprocess::Import<'a>,
     /// The program for wc3-run's VM made too ([`crate::bytecode`]: a
-    /// map's `[features]` `jass=1`).
+    /// map's `[jass] vm=1`).
     pub program: bool,
 }
 

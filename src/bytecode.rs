@@ -1,6 +1,6 @@
 //! A map's code (the IR, vJASS and Zinc lowered with their classes kept,
 //! as for AngelScript) compiled to jass-vm's bytecode: what wc3-run runs
-//! instead of the game's VM (a map's `[features]` `jass=1`), carried in
+//! instead of the game's VM (a map's `[jass] vm=1`), carried in
 //! the map beside `war3map.j` (which the game still compiles: its `main`
 //! and `config`, the functions it calls back).
 //!
