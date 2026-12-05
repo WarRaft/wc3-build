@@ -147,6 +147,24 @@ Shape isn't built into JASS yet").
   `.create` without one of its own, `.destroy`, `.deallocate` (a static
   member's value is a global's: allowed). In AngelScript `S.m.name` of
   an object's method is an error too (no function of its own to name).
+- **`bytecode`** (`whole::Input::program`, a map's `[features]`
+  `jass=1`): the program wc3-run's VM runs (jass-vm's bytecode, the file
+  `war3map.jvm` beside `war3map.j`, which the game still compiles: its
+  `main` and `config`). The code is lowered with its classes kept, as for
+  AngelScript, and compiled with the game's `common.j` and all of
+  `Blizzard.j` before it. Structs and interfaces are the VM's classes:
+  objects of their own, each class's methods a table (a child's over its
+  parent's, so `stub`s and interfaces are dispatched by the object),
+  numbered in their family as vJASS's instances (`s__R__at`, `s__R__id`,
+  `s__R__deallocate` and `s__R__destroy` the VM's operations;
+  `s__S__allocate` a new object with its fields' values, its parents'
+  first). Types are checked as compiled: each value of its variable's
+  kind (an integer made a real where a real goes, `0` where an object
+  goes none), so the VM never holds a value of another kind. Each
+  `ExecuteFunc` is a call of the function named, as for AngelScript; one
+  whose name can't be worked out before the game runs, or whose function
+  takes arguments or isn't there, is an error that stops the build (the
+  program calls only what the build knows).
 - **`lower`** (the build's stage 4): what vJASS and Zinc add, made into
   JASS, for the JASS output; for AngelScript all of it but structs and
   interfaces (`lower_for`).

@@ -60,6 +60,9 @@ pub struct Input<'a> {
     /// Where JassHelper's `//! import "path"` in a file of the code leads
     /// ([`crate::preprocess::Import`]).
     pub import: &'a crate::preprocess::Import<'a>,
+    /// The program for wc3-run's VM made too ([`crate::bytecode`]: a
+    /// map's `[features]` `jass=1`).
+    pub program: bool,
 }
 
 /// A piece of code: its name (a `.zn` one is Zinc), its text, and the
@@ -83,6 +86,9 @@ pub struct Script {
     pub problems: Vec<Error>,
     /// JassHelper's `//! external`s, to run on the map once it's written.
     pub externals: Vec<crate::ir::External>,
+    /// The program for wc3-run's VM ([`crate::bytecode::FILE`]), when
+    /// asked for.
+    pub program: Option<Vec<u8>>,
 }
 
 /// The map's whole script, or why it can't be made.
@@ -153,12 +159,13 @@ pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
     whole.append(crate::map::end(&map));
     // The game's natives and functions, for hooks of them.
     let (common_j, blizzard_j) = (text("Scripts\\common.j").unwrap_or_default(), text("Scripts\\Blizzard.j").unwrap_or_default());
-    let game = [&common_j, &blizzard_j].iter().flat_map(|t| crate::from_jass::signatures(t)).collect();
+    let game: Vec<crate::ir::Signature> = [&common_j, &blizzard_j].iter().flat_map(|t| crate::from_jass::signatures(t)).collect();
+    let program = if input.program { Some(crate::bytecode::of(&whole, &game, &common_j, &blizzard_j)?) } else { None };
     // AngelScript's: common.j's names in Jass::, what's used of Blizzard.j.
     let scripts = input.script == crate::jass::Script::AngelScript;
     let (common_j, blizzard_j) = if scripts { (common_j, blizzard_j) } else { Default::default() };
     let built = crate::jass::build_with(&whole, &crate::jass::Options { uglify: input.uglify, inline: input.inline, dead_code: input.dead_code, string_hash: input.string_hash, game, script: input.script, common_j, blizzard_j })?;
-    Ok(Script { text: built.script, notes: built.notes, problems: built.problems, externals })
+    Ok(Script { text: built.script, notes: built.notes, problems: built.problems, externals, program })
 }
 
 #[cfg(test)]

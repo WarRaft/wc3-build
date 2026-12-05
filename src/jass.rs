@@ -126,37 +126,28 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
     let mut m = m;
     let mut problems = Vec::new();
     if let Some((_, blizzard)) = &angelscript {
-        problems = crate::angelscript::unroll_execute_func(&mut m, blizzard);
+        problems = crate::angelscript::unroll_execute_func(&mut m, blizzard, "(AngelScript has no ExecuteFunc: left as it is)");
         crate::angelscript::take_used(&mut m, blizzard);
     }
     let mut errors = Vec::new();
-    merge_entries(&mut m);
-    // The game's JASS: a name hidden only where the game allows it.
-    if options.script == Script::Jass {
-        unshadow(&mut m, &options.game);
-    }
-    let deferred = order_globals(&mut m, &mut errors);
-    if !errors.is_empty() {
-        return Err(errors);
-    }
-    if !deferred.is_empty() {
-        let main = entry(&mut m, "main");
-        let mut body = deferred;
-        body.append(&mut main.body);
-        main.body = body;
-    }
     if classes {
-        // AngelScript calls a function wherever it is: nothing to sort;
-        // `.evaluate` and `.execute` through triggers still (the classes'
-        // methods' too, looked into as functions of their own).
-        let mut functions = std::mem::take(&mut m.functions);
-        for st in &m.structs {
-            functions.extend(st.methods.iter().map(|me| Function { sig: Signature { name: METHOD_MARK.into(), params: Vec::new(), returns: None, constant: false }, ..me.function.clone() }));
-        }
-        let (functions, globals) = evaluate_forward_calls(functions, true);
-        m.globals.extend(globals);
-        m.functions = functions.into_iter().filter(|f| f.sig.name != METHOD_MARK).map(hoist_locals).collect();
+        classes_made(&mut m)?;
     } else {
+        merge_entries(&mut m);
+        // The game's JASS: a name hidden only where the game allows it.
+        if options.script == Script::Jass {
+            unshadow(&mut m, &options.game);
+        }
+        let deferred = order_globals(&mut m, &mut errors);
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        if !deferred.is_empty() {
+            let main = entry(&mut m, "main");
+            let mut body = deferred;
+            body.append(&mut main.body);
+            main.body = body;
+        }
         let order = sort_functions(&m);
         let functions: Vec<Function> = order.into_iter().map(|i| m.functions[i].clone()).collect();
         let (functions, globals) = evaluate_forward_calls(functions, false);
@@ -197,6 +188,35 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
         }
     };
     Ok(Built { script, notes, problems })
+}
+
+/// A module lowered with its classes kept (AngelScript's, jass-vm's) made
+/// a script's: one `main` and one `config`, globals in order (those that
+/// can't be set at `globals` set at the start of `main`), `.evaluate` and
+/// `.execute` through triggers (the classes' methods' too, looked into as
+/// functions of their own); no sorting: both call a function wherever it
+/// is.
+pub(crate) fn classes_made(m: &mut Module) -> Result<(), Vec<Error>> {
+    let mut errors = Vec::new();
+    merge_entries(m);
+    let deferred = order_globals(m, &mut errors);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    if !deferred.is_empty() {
+        let main = entry(m, "main");
+        let mut body = deferred;
+        body.append(&mut main.body);
+        main.body = body;
+    }
+    let mut functions = std::mem::take(&mut m.functions);
+    for st in &m.structs {
+        functions.extend(st.methods.iter().map(|me| Function { sig: Signature { name: METHOD_MARK.into(), params: Vec::new(), returns: None, constant: false }, ..me.function.clone() }));
+    }
+    let (functions, globals) = evaluate_forward_calls(functions, true);
+    m.globals.extend(globals);
+    m.functions = functions.into_iter().filter(|f| f.sig.name != METHOD_MARK).map(hoist_locals).collect();
+    Ok(())
 }
 
 /// `common.j`'s names and `Blizzard.j`'s module, for AngelScript.

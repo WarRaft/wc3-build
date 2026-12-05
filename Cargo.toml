@@ -21,6 +21,8 @@ slk-rs = { path = "../slk-rs" }
 wtg-rs = { path = "../wtg-rs" }
 doo-rs = { path = "../doo-rs" }
 w3abdhqtu-rs = { path = "../w3abdhqtu-rs" }
+# The VM wc3-run runs a map's code in: its bytecode (`bytecode`).
+jass-vm = { path = "../jass-vm" }
 
 [dev-dependencies]
 # The Lua a build writes, read back.
