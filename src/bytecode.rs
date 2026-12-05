@@ -539,6 +539,15 @@ impl Body<'_> {
         if c.name == "wcb__null" {
             return Err("null where no type is known".into());
         }
+        // UjAPI's `ExecuteCode(c)` (an `ExecuteFunc` worked out is one:
+        // `execute_func_unrolled`), whether the game's `common.j` has it
+        // or not: `c` run in a thread of its own, as `ExecuteFunc` runs.
+        if c.name == "ExecuteCode" {
+            let [x] = &c.args[..] else { return Err("ExecuteCode takes a code".into()) };
+            self.expr_as(x, "code")?;
+            self.emit(Op::Execute);
+            return Ok(None);
+        }
         // `P::m(...)`: the parent's method, on `this`.
         if let Some((class, m)) = c.name.split_once("::") {
             let k = self.c.class(class).ok_or_else(|| format!("{class} isn't a struct"))?;
@@ -742,13 +751,15 @@ pub fn compiled(m: &Module, game: &[crate::ir::Signature], common: &Module, bliz
     program(&m, common, blizzard)
 }
 
-/// Each `ExecuteFunc("Name")` made a call of `Name` (the name a literal,
-/// or constants and `+` of them); one whose function can't be told
-/// before the game runs, or that takes arguments, is an error: the
-/// program has no function by its name (the game's JASS has, run by the
-/// game's VM).
+/// Each `ExecuteFunc("Name")` made UjAPI's `ExecuteCode(function Name)`
+/// (the name a literal, or constants and `+` of them), compiled to
+/// `Execute` (as an `ExecuteCode` of the code's own is): run
+/// as the game runs it, a thread of its own (it may wait, its caller
+/// going on), with its caller's event responses. One whose function
+/// can't be told before the game runs, or takes arguments, or isn't
+/// there, is an error: the program has no function by its name.
 fn execute_func_unrolled(m: &mut Module, blizzard: &Module) -> Result<(), Vec<Error>> {
-    let problems = crate::angelscript::unroll_execute_func(m, blizzard, "(wc3-run's VM runs only calls the build knows: a name known before the game runs, or the function called)");
+    let problems = crate::angelscript::unroll_execute_func(m, blizzard, true, "(wc3-run's VM runs only functions the build knows: give it a name known before the game runs)");
     if problems.is_empty() { Ok(()) } else { Err(problems) }
 }
 

@@ -367,21 +367,23 @@ fn constant_string(e: &Expr, constants: &HashMap<&str, &Expr>, depth: usize) -> 
 
 /// Each `ExecuteFunc(name)` whose name can be told before the game runs
 /// ([`constant_string`]) made a call of that function, taking nothing, of
-/// the module's (or of `Blizzard.j`'s: `blizzard`), for a script that has
-/// no `ExecuteFunc` (AngelScript, wc3-run's VM); any other is left as it
-/// is and is a problem each, `why` after what it is.
-pub fn unroll_execute_func(m: &mut Module, blizzard: &Module, why: &str) -> Vec<Error> {
+/// the module's (or of `Blizzard.j`'s: `blizzard`), for a script that
+/// can't call by a name (AngelScript); `keep` (wc3-run's VM, which runs
+/// it as the game does, a thread of its own) UjAPI's
+/// `ExecuteCode(function F)` instead. Any other is left as it is and is a problem each, `why` after
+/// what it is.
+pub fn unroll_execute_func(m: &mut Module, blizzard: &Module, keep: bool, why: &str) -> Vec<Error> {
     let constants: HashMap<String, Expr> = m.globals.iter().chain(&blizzard.globals).filter(|g| g.constant && !g.array).filter_map(|g| Some((g.name.clone(), g.init.clone()?))).collect();
     let constants: HashMap<&str, &Expr> = constants.iter().map(|(n, e)| (n.as_str(), e)).collect();
     let takes: HashMap<String, usize> = m.functions.iter().chain(&blizzard.functions).map(|f| (f.sig.name.clone(), f.sig.params.len())).collect();
     let mut problems = Vec::new();
-    fn walk(body: &mut [Stmt], file: &str, constants: &HashMap<&str, &Expr>, takes: &HashMap<String, usize>, problems: &mut Vec<Error>, why: &str) {
+    fn walk(body: &mut [Stmt], file: &str, constants: &HashMap<&str, &Expr>, takes: &HashMap<String, usize>, problems: &mut Vec<Error>, keep: bool, why: &str) {
         for s in body {
             match s {
                 Stmt::Call { call, line } if call.name == "ExecuteFunc" && call.args.len() == 1 => {
                     let origin = Origin { file: file.to_string(), line: *line };
                     match constant_string(&call.args[0], constants, 0) {
-                        Some(name) if takes.get(&name) == Some(&0) => *call = Call { name, args: Vec::new() },
+                        Some(name) if takes.get(&name) == Some(&0) => *call = if keep { Call { name: "ExecuteCode".into(), args: vec![Expr::Code(name)] } } else { Call { name, args: Vec::new() } },
                         Some(name) if takes.contains_key(&name) => problems.push(Error { origin, message: format!("ExecuteFunc(\"{name}\"): {name} takes arguments, which ExecuteFunc can't give {why}") }),
                         Some(name) => problems.push(Error { origin, message: format!("ExecuteFunc(\"{name}\"): there's no function {name} {why}") }),
                         None => problems.push(Error { origin, message: format!("ExecuteFunc of a name told only as the game runs: which function it calls can't be worked out {why}") }),
@@ -389,26 +391,26 @@ pub fn unroll_execute_func(m: &mut Module, blizzard: &Module, why: &str) -> Vec<
                 }
                 Stmt::If { branches, otherwise, .. } => {
                     for (_, b) in branches.iter_mut() {
-                        walk(b, file, constants, takes, problems, why);
+                        walk(b, file, constants, takes, problems, keep, why);
                     }
                     if let Some(b) = otherwise {
-                        walk(b, file, constants, takes, problems, why);
+                        walk(b, file, constants, takes, problems, keep, why);
                     }
                 }
-                Stmt::Loop { body, .. } => walk(body, file, constants, takes, problems, why),
-                Stmt::Debug { stmt, .. } => walk(std::slice::from_mut(&mut **stmt), file, constants, takes, problems, why),
+                Stmt::Loop { body, .. } => walk(body, file, constants, takes, problems, keep, why),
+                Stmt::Debug { stmt, .. } => walk(std::slice::from_mut(&mut **stmt), file, constants, takes, problems, keep, why),
                 _ => {}
             }
         }
     }
     for f in &mut m.functions {
         let file = f.origin.file.clone();
-        walk(&mut f.body, &file, &constants, &takes, &mut problems, why);
+        walk(&mut f.body, &file, &constants, &takes, &mut problems, keep, why);
     }
     for st in &mut m.structs {
         for me in &mut st.methods {
             let file = me.function.origin.file.clone();
-            walk(&mut me.function.body, &file, &constants, &takes, &mut problems, why);
+            walk(&mut me.function.body, &file, &constants, &takes, &mut problems, keep, why);
         }
     }
     problems

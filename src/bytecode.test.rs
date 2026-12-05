@@ -31,6 +31,8 @@ endfunction
 #[derive(Default)]
 struct Mock {
     printed: Vec<String>,
+    /// Threads `ExecuteFunc` ran that wait.
+    waiting: Vec<jass_vm::vm::Thread>,
 }
 
 impl Host for Mock {
@@ -46,6 +48,17 @@ impl Host for Mock {
             ("Sleep", _) => return Err(Stop::Sleep(Value::Unset)),
             (n, a) => panic!("{n}{a:?}"),
         })
+    }
+
+    /// As the game: run till it ends or waits (then kept, going on later).
+    fn execute(&mut self, vm: &Vm, f: u32) -> Result<(), Stop> {
+        let mut t = vm.thread(f, Vec::new(), self);
+        match vm.run(&mut t, self, 100000) {
+            Outcome::Done(_) => {}
+            Outcome::Slept => self.waiting.push(t),
+            o => panic!("{o:?}"),
+        }
+        Ok(())
     }
 
     fn handle(&mut self, _id: u32, _hold: bool) {}
@@ -78,6 +91,14 @@ fn printed(text: &str) -> Vec<String> {
     assert_eq!(vm.run(&mut t, &mut host, 100000), Outcome::Done(Value::Unset));
     let mut t = vm.thread(vm.program.function("main").unwrap(), Vec::new(), &mut host);
     assert_eq!(vm.run(&mut t, &mut host, 100000), Outcome::Done(Value::Unset));
+    // Those waiting, woken.
+    while !host.waiting.is_empty() {
+        for mut t in std::mem::take(&mut host.waiting) {
+            if vm.run(&mut t, &mut host, 100000) == Outcome::Slept {
+                host.waiting.push(t);
+            }
+        }
+    }
     host.printed
 }
 
@@ -262,15 +283,27 @@ globals
 endglobals
 function Say takes nothing returns nothing
     call Print("said")
+    call Sleep(0.5)
+    call Print("said after its wait")
+endfunction
+function Other takes nothing returns nothing
+    call Print("other")
 endfunction
 function main takes nothing returns nothing
+    local code c = function Other
     call ExecuteFunc(NAME + "y")
+    call Print("main goes on")
+    call ExecuteCode(c)
+    set c = null
+    call ExecuteCode(c)
 endfunction
 "#,
     );
-    assert_eq!(out, ["said"]);
+    // A thread of its own, as the game's: its caller goes on when it waits;
+    // ExecuteCode the same, of a code value (null: nothing).
+    assert_eq!(out, ["said", "main goes on", "other", "said after its wait"]);
     let errors = |text: &str| compiled(text).err().unwrap_or_default().into_iter().map(|e| (e.origin.line, e.message)).collect::<Vec<_>>();
-    let why = "(wc3-run's VM runs only calls the build knows: a name known before the game runs, or the function called)";
+    let why = "(wc3-run's VM runs only functions the build knows: give it a name known before the game runs)";
     assert_eq!(
         errors("function F takes integer i returns nothing\nendfunction\nfunction main takes nothing returns nothing\n    local string s = \"F\"\n    call ExecuteFunc(s)\n    call ExecuteFunc(\"F\")\n    call ExecuteFunc(\"G\")\nendfunction\n"),
         [

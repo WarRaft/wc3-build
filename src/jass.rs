@@ -126,7 +126,7 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
     let mut m = m;
     let mut problems = Vec::new();
     if let Some((_, blizzard)) = &angelscript {
-        problems = crate::angelscript::unroll_execute_func(&mut m, blizzard, "(AngelScript has no ExecuteFunc: left as it is)");
+        problems = crate::angelscript::unroll_execute_func(&mut m, blizzard, false, "(AngelScript has no ExecuteFunc: left as it is)");
         crate::angelscript::take_used(&mut m, blizzard);
     }
     let mut errors = Vec::new();

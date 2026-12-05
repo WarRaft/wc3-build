@@ -161,10 +161,16 @@ Shape isn't built into JASS yet").
   first). Types are checked as compiled: each value of its variable's
   kind (an integer made a real where a real goes, `0` where an object
   goes none), so the VM never holds a value of another kind. Each
-  `ExecuteFunc` is a call of the function named, as for AngelScript; one
-  whose name can't be worked out before the game runs, or whose function
-  takes arguments or isn't there, is an error that stops the build (the
-  program calls only what the build knows).
+  `ExecuteFunc` names its function as for AngelScript, but runs it as the
+  game does (UjAPI's `ExecuteCode(function F)`, jass-vm's `Execute`, as
+  an `ExecuteCode` of the code's own is, whatever the game's `common.j`
+  has): a thread of its own, which may wait
+  (its caller going on) wherever it's called from, a timer's callback too,
+  with its caller's event responses (the game's, checked by wc3-run's
+  `tests/maps/execute.sh`). One whose name can't be worked out before
+  the game runs, or whose function takes arguments or isn't there, is an
+  error that stops the build (the program runs only what the build
+  knows).
 - **`lower`** (the build's stage 4): what vJASS and Zinc add, made into
   JASS, for the JASS output; for AngelScript all of it but structs and
   interfaces (`lower_for`).
