@@ -147,8 +147,17 @@ Shape isn't built into JASS yet").
   `.create` without one of its own, `.destroy`, `.deallocate` (a static
   member's value is a global's: allowed). In AngelScript `S.m.name` of
   an object's method is an error too (no function of its own to name).
-- **`bytecode`** (`whole::Input::program`, a map's `[features]`
-  `jass=1`): the program wc3-run's VM runs (jass-vm's bytecode, the file
+- **`bytecode`**: the one compiler to jass-vm's register bytecode (each
+  function's values in typed registers: its variables, then temporaries
+  given back as each statement ends; a call's arguments in a row; the
+  program passes jass-vm's verifier). `bytecode::strict` compiles the
+  game's own JASS as the game reads it (`common.j`, `Blizzard.j` or
+  `common.ai`, a `war3map.j` or `.ai`: UTF-8, else Latin-1 bytes; no
+  preprocessor, nothing lowered; literals as jass-rs reads them;
+  `ExecuteFunc` the game's native): what wc3-run runs instead of the
+  game's VM when it loads a map. And a map's vJASS and Zinc
+  (`whole::Input::program`, a map's `[features]`
+  `jass=1`): the program wc3-run's VM runs (the file
   `war3map.jvm` beside `war3map.j`, which the game still compiles: its
   `main` and `config`). The code is lowered with its classes kept, as for
   AngelScript, and compiled with the game's `common.j` and all of

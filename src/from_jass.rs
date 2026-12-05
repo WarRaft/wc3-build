@@ -48,6 +48,22 @@ pub fn module_with(files: &[(Source, jass_rs::Dialect)], import: &crate::preproc
     module_with_env(files, import, &[])
 }
 
+/// The module of strict JASS `files` (the game's: `common.j`,
+/// `Blizzard.j`, a map's `war3map.j`, an `.ai`), read as the game reads
+/// them: no preprocessor (a `//!` line is a comment to the game), each
+/// file alone, in their order.
+pub fn module_strict(files: &[Source]) -> Result<Module, Vec<Error>> {
+    let mut m = Module::default();
+    let mut errors = Vec::new();
+    for f in files {
+        match jass_rs::parse_with(f.text, jass_rs::Dialect::Jass) {
+            Ok(p) => add(&mut m, f, &p, &mut errors),
+            Err(err) => errors.push(Error { origin: Origin { file: f.name.into(), line: err.line }, message: err.message }),
+        }
+    }
+    if errors.is_empty() { Ok(m) } else { Err(errors) }
+}
+
 /// [`module_with`], with `env` the game's declarations (`common.j`,
 /// `Blizzard.j`): extended JASS's overloads are named apart for the game
 /// ([`jass_rs::names::rename_overloads`]), each call the overload its

@@ -25,9 +25,9 @@
 //! an integer made a real where a real goes), so no value of the VM is
 //! ever of a kind other than its variable's.
 
-use crate::angelscript::string_value;
+use jass_rs::token::TokenKind;
 use crate::ir::{BinOp, Call, Error, Expr, Function as IrFunction, MethodCall, Module, Origin, Stmt, UnaryOp};
-use jass_vm::vm::{Class, Cmp, Function, Global, Native, Op, Program, Ty};
+use jass_vm::vm::{Bin, Class, Cmp, Function, Global, NONE, Native, Op, Program, Reg, Ty, Un};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -66,11 +66,17 @@ struct Compiler {
     globals: HashMap<String, (u32, String)>,
     program: Program,
     strings: HashMap<Rc<[u8]>, u32>,
+    /// The sources that weren't UTF-8, read as Latin-1 (each byte a
+    /// character: the game's scripts are bytes).
+    latin1_files: HashSet<String>,
+    /// The source compiled now is one of them: its strings' characters
+    /// made bytes again.
+    latin1: bool,
 }
 
 /// Where a name's value is.
 enum Place {
-    Local(u16, String),
+    Local(Reg, String),
     LocalArray(u16, String),
     Global(u32, String),
     GlobalArray(u32, String),
@@ -88,7 +94,7 @@ impl Compiler {
             "code" => Ty::Code,
             "handle" => Ty::Handle,
             "nothing" => Ty::Nothing,
-            _ if self.class_index.contains_key(name) => Ty::Object,
+            _ if let Some(&c) = self.class_index.get(name) => Ty::Object(c),
             _ if self.handles.contains(name) => Ty::Handle,
             _ => return Err(format!("unknown type {name}")),
         })
@@ -98,8 +104,10 @@ impl Compiler {
         r.as_deref().map_or(Ok(Ty::Nothing), |t| self.ty(t))
     }
 
-    fn string(&mut self, b: &[u8]) -> u32 {
-        let b: Rc<[u8]> = b.into();
+    /// A string of the program: its text's bytes (each character a byte
+    /// if the source was read as Latin-1: [`Compiler::latin1`]).
+    fn string(&mut self, s: &str) -> u32 {
+        let b: Rc<[u8]> = if self.latin1 { s.chars().map(|c| c as u32 as u8).collect::<Vec<_>>().into() } else { s.as_bytes().into() };
         if let Some(&i) = self.strings.get(&b) {
             return i;
         }
@@ -129,11 +137,13 @@ impl Compiler {
     /// A function declared (its body set later): its index.
     fn declare(&mut self, name: &str, sig: Sig) -> R<u32> {
         let i = self.program.functions.len() as u32;
+        let params: Vec<Ty> = sig.params.iter().map(|t| self.ty(t)).collect::<R<_>>()?;
         self.program.functions.push(Function {
             name: name.to_string(),
-            params: sig.params.iter().map(|t| self.ty(t)).collect::<R<_>>()?,
+            regs: params.clone(),
+            vars: params.len() as u16,
+            params,
             returns: self.returns(&sig.returns)?,
-            locals: Vec::new(),
             arrays: Vec::new(),
             code: Vec::new(),
             lines: Vec::new(),
@@ -150,19 +160,70 @@ impl Compiler {
     }
 
     /// A body made of operations (no source): the function `f`'s, its
-    /// locals its parameters.
-    fn made(&mut self, f: u32, code: Vec<Op>) {
+    /// registers its parameters, then `more`.
+    fn made(&mut self, f: u32, more: &[Ty], code: Vec<Op>) {
         let func = &mut self.program.functions[f as usize];
         func.lines = vec![0; code.len()];
-        func.locals = func.params.clone();
+        func.regs = func.params.iter().chain(more).copied().collect();
+        func.vars = func.params.len() as u16;
         func.code = code;
+    }
+
+    /// A body compiled put in function `f`.
+    fn install(&mut self, f: u32, b: Made) {
+        let func = &mut self.program.functions[f as usize];
+        (func.regs, func.vars, func.arrays, func.code, func.lines) = (b.regs, b.vars, b.arrays, b.code, b.lines);
     }
 }
 
+/// A function's body compiled: its registers (its variables first), its
+/// local arrays, its code.
+struct Made {
+    regs: Vec<Ty>,
+    vars: u16,
+    arrays: Vec<Ty>,
+    code: Vec<Op>,
+    lines: Vec<u32>,
+}
+
+/// Each `local` of `body` in order (its branches' and loops' too; a
+/// `debug` one's not, as it isn't compiled): its name, type, whether an
+/// array.
+fn locals_of(body: &[Stmt], out: &mut Vec<(String, String, bool)>) {
+    for s in body {
+        match s {
+            Stmt::Local { ty, name, array, .. } => out.push((name.clone(), ty.clone(), *array)),
+            Stmt::If { branches, otherwise, .. } => {
+                for (_, b) in branches {
+                    locals_of(b, out);
+                }
+                if let Some(b) = otherwise {
+                    locals_of(b, out);
+                }
+            }
+            Stmt::Loop { body, .. } => locals_of(body, out),
+            _ => {}
+        }
+    }
+}
+
+/// A function's body as it's compiled. Its registers: its variables (its
+/// parameters and locals: a handle set in one is held), then temporaries,
+/// each given back when its statement ends (taken again by one of its
+/// type), and the blocks a call's arguments are put in (one register an
+/// argument, of its parameter's type), given back so too.
 struct Body<'a> {
     c: &'a mut Compiler,
-    locals: Vec<(String, String)>,
+    /// Each variable: its name and type; its register its place.
+    vars: Vec<(String, String)>,
+    /// How many are seen yet (the parameters, the locals declared so far).
+    seen: usize,
     arrays: Vec<(String, String)>,
+    seen_arrays: usize,
+    regs: Vec<Ty>,
+    /// Temporaries: each its register and whether it's taken.
+    temps: Vec<(Reg, bool)>,
+    blocks: Vec<(Vec<Ty>, Reg, bool)>,
     returns: Option<String>,
     code: Vec<Op>,
     lines: Vec<u32>,
@@ -170,29 +231,38 @@ struct Body<'a> {
     exits: Vec<Vec<usize>>,
 }
 
-/// An integer literal's value as JASS reads it: decimal, `$` or `0x`
-/// hexadecimal, `0` octal, `'abcd'` a rawcode (each byte, in order),
-/// wrapping past 32 bits as the game's do.
-fn int_literal(t: &str) -> Option<i32> {
-    let n: i64 = if let Some(code) = t.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
-        let mut v: i64 = 0;
-        let mut b = code.bytes();
-        while let Some(c) = b.next() {
-            let c = if c == b'\\' { b.next().unwrap_or(b'\\') } else { c };
-            v = v.wrapping_mul(256).wrapping_add(c as i64);
-        }
-        v
-    } else if let Some(h) = t.strip_prefix('$').or_else(|| t.strip_prefix("0x")).or_else(|| t.strip_prefix("0X")) {
-        u64::from_str_radix(h, 16).ok()? as i64
-    } else if t.len() > 1 && t.starts_with('0') && t.bytes().all(|b| b.is_ascii_digit()) {
-        u64::from_str_radix(&t[1..], 8).ok()? as i64
-    } else {
-        t.parse::<u64>().ok()? as i64
-    };
-    Some(n as u32 as i32)
+/// A literal's token as jass-rs reads it (its value the game's).
+fn literal(l: &str) -> R<TokenKind> {
+    match jass_rs::lexer::Lexer::tokenize(l).map(|t| t.into_iter().next().map(|t| t.kind)) {
+        Ok(Some(k)) => Ok(k),
+        _ => Err(format!("a literal {l} JASS doesn't read")),
+    }
 }
 
-impl Body<'_> {
+impl<'a> Body<'a> {
+    /// The body of a function taking `params`, its own variables `own`
+    /// (set by the compiler) and its `body`'s locals after them.
+    fn new(c: &'a mut Compiler, params: Vec<(String, String)>, own: Vec<(String, String)>, body: &[Stmt], returns: Option<String>) -> R<Self> {
+        let mut found = Vec::new();
+        locals_of(body, &mut found);
+        let seen = params.len() + own.len();
+        let mut vars: Vec<(String, String)> = params.into_iter().chain(own).collect();
+        let mut arrays = Vec::new();
+        for (name, ty, array) in found {
+            if array { &mut arrays } else { &mut vars }.push((name, ty));
+        }
+        let regs = vars.iter().map(|v| c.ty(&v.1)).collect::<R<_>>()?;
+        Ok(Body { c, vars, seen, arrays, seen_arrays: 0, regs, temps: Vec::new(), blocks: Vec::new(), returns, code: Vec::new(), lines: Vec::new(), line: 0, exits: Vec::new() })
+    }
+
+    fn finish(self) -> R<Made> {
+        if self.regs.len() >= NONE as usize {
+            return Err("too many registers (over 65534 values in one function)".into());
+        }
+        let arrays = self.arrays.iter().map(|a| self.c.ty(&a.1)).collect::<R<_>>()?;
+        Ok(Made { vars: self.vars.len() as u16, regs: self.regs, arrays, code: self.code, lines: self.lines })
+    }
+
     fn emit(&mut self, op: Op) -> usize {
         self.code.push(op);
         self.lines.push(self.line);
@@ -205,20 +275,51 @@ impl Body<'_> {
 
     fn patch(&mut self, at: usize, to: u32) {
         self.code[at] = match self.code[at] {
-            Op::Jump(_) => Op::Jump(to),
-            Op::JumpIfFalse(_) => Op::JumpIfFalse(to),
-            Op::JumpIfTrue(_) => Op::JumpIfTrue(to),
-            Op::AndJump(_) => Op::AndJump(to),
-            Op::OrJump(_) => Op::OrJump(to),
+            Op::Jump { .. } => Op::Jump { to },
+            Op::JumpIf { c, .. } => Op::JumpIf { c, to },
+            Op::JumpIfNot { c, .. } => Op::JumpIfNot { c, to },
             op => unreachable!("{op:?}"),
         };
     }
 
-    fn place(&self, name: &str) -> R<Place> {
-        if let Some(i) = self.locals.iter().rposition(|l| l.0 == name) {
-            return Ok(Place::Local(i as u16, self.locals[i].1.clone()));
+    /// A temporary of type `t`.
+    fn temp(&mut self, t: Ty) -> Reg {
+        if let Some(x) = self.temps.iter_mut().find(|x| !x.1 && self.regs[x.0 as usize] == t) {
+            x.1 = true;
+            return x.0;
         }
-        if let Some(i) = self.arrays.iter().rposition(|l| l.0 == name) {
+        let r = self.regs.len() as Reg;
+        self.regs.push(t);
+        self.temps.push((r, true));
+        r
+    }
+
+    /// Registers in a row, of the types `ts`: the first's.
+    fn block(&mut self, ts: &[Ty]) -> Reg {
+        if ts.is_empty() {
+            return 0;
+        }
+        if let Some(x) = self.blocks.iter_mut().find(|x| !x.2 && x.0 == ts) {
+            x.2 = true;
+            return x.1;
+        }
+        let r = self.regs.len() as Reg;
+        self.regs.extend(ts);
+        self.blocks.push((ts.to_vec(), r, true));
+        r
+    }
+
+    /// The temporaries and blocks given back (a statement ended).
+    fn free(&mut self) {
+        self.temps.iter_mut().for_each(|x| x.1 = false);
+        self.blocks.iter_mut().for_each(|x| x.2 = false);
+    }
+
+    fn place(&self, name: &str) -> R<Place> {
+        if let Some(i) = self.vars[..self.seen].iter().rposition(|l| l.0 == name) {
+            return Ok(Place::Local(i as Reg, self.vars[i].1.clone()));
+        }
+        if let Some(i) = self.arrays[..self.seen_arrays].iter().rposition(|l| l.0 == name) {
             return Ok(Place::LocalArray(i as u16, self.arrays[i].1.clone()));
         }
         let (g, t) = self.c.globals.get(name).ok_or_else(|| format!("unknown variable {name}"))?;
@@ -246,16 +347,16 @@ impl Body<'_> {
         Ok((i as u16, list[i].1.clone()))
     }
 
-    /// The method `name` of the class `c`: its slot, and its function's
-    /// types (the object not among them).
-    fn method(&self, c: u32, name: &str) -> R<(u16, Sig)> {
+    /// The method `name` of the class `c`: its slot, its function, and
+    /// its types (the object not among them).
+    fn method(&self, c: u32, name: &str) -> R<(u16, u32, Sig)> {
         let info = &self.c.classes[c as usize];
         let slot = info.slots.iter().position(|s| s == name).ok_or_else(|| format!("{} has no method {name}", info.name))?;
         let f = self.c.program.classes[c as usize].methods[slot];
         let name = &self.c.program.functions[f as usize].name;
         let mut sig = self.c.callees[name].1.clone();
         sig.params.remove(0);
-        Ok((slot as u16, sig))
+        Ok((slot as u16, f, sig))
     }
 
     /// An expression's type name (`None`: `null`, the type wanted).
@@ -294,7 +395,7 @@ impl Body<'_> {
                 if mc.name == "wcb__type" {
                     return Ok(Some("integer".into()));
                 }
-                return Ok(self.method(self.class_of(&mc.object)?, &mc.name)?.1.returns);
+                return Ok(self.method(self.class_of(&mc.object)?, &mc.name)?.2.returns);
             }
         }))
     }
@@ -311,150 +412,158 @@ impl Body<'_> {
         }
         if let Some((class, m)) = c.name.split_once("::") {
             let k = self.c.class(class).ok_or_else(|| format!("{class} isn't a struct"))?;
-            return Ok(self.method(k, m)?.1.returns);
+            return Ok(self.method(k, m)?.2.returns);
         }
         Ok(self.sig(&c.name)?.1.returns)
     }
 
-    /// `e`'s code, its value of type `want`.
-    fn expr_as(&mut self, e: &Expr, want: &str) -> R<()> {
+    /// The register `e`'s value of type `want` is in: a variable's own if
+    /// it's one (read, not copied), else a temporary it's put in.
+    fn expr_reg(&mut self, e: &Expr, want: &str) -> R<Reg> {
         let wt = self.c.ty(want)?;
-        if matches!(e, Expr::Literal(l) if l == "null") || matches!(e, Expr::Call(c) if c.name == "wcb__null") {
-            if wt == Ty::Object || wt == Ty::Handle || wt == Ty::Str || wt == Ty::Code {
-                self.emit(Op::Zero(wt));
-                return Ok(());
+        if let Expr::Var(n) = e
+            && let Ok(Place::Local(r, t)) = self.place(n)
+        {
+            let ok = match (self.c.ty(&t)?, wt) {
+                (Ty::Object(a), Ty::Object(b)) => self.c.is_a(a, b),
+                (a, b) => a == b,
+            };
+            if ok {
+                return Ok(r);
             }
-            return Err(format!("null where {want} goes"));
+        }
+        let d = self.temp(wt);
+        self.expr_at(e, want, d)?;
+        Ok(d)
+    }
+
+    /// `e`'s value of type `want` put in register `d` (of that type), by
+    /// its last operation (what comes before writes other registers).
+    fn expr_at(&mut self, e: &Expr, want: &str, d: Reg) -> R<()> {
+        let wt = self.c.ty(want)?;
+        // `null` where any type goes: its zero (the game's null is 0: an
+        // integer compared with it, `abilityId != null`, compiles).
+        if matches!(e, Expr::Literal(l) if l == "null") || matches!(e, Expr::Call(c) if c.name == "wcb__null") {
+            self.emit(Op::Null { d });
+            return Ok(());
         }
         // `0` where an object goes (a global's value the lowering leaves
         // as written): none, instance 0 being no object.
-        if wt == Ty::Object && matches!(e, Expr::Literal(l) if l == "0") {
-            self.emit(Op::Zero(wt));
+        if matches!(wt, Ty::Object(_)) && matches!(e, Expr::Literal(l) if l == "0") {
+            self.emit(Op::Null { d });
             return Ok(());
         }
-        let got = self.expr(e)?;
-        let gt = self.c.ty(&got)?;
-        match (gt, wt) {
+        let got = self.type_of(e)?.unwrap_or_else(|| "handle".into());
+        match (self.c.ty(&got)?, wt) {
             (Ty::Int, Ty::Real) => {
-                self.emit(Op::I2R);
+                let s = self.expr_reg(e, "integer")?;
+                self.emit(Op::Unary { op: Un::I2R, d, s });
+                return Ok(());
             }
-            (Ty::Object, Ty::Object) => {
-                let (g, w) = (self.c.class(&got).unwrap(), self.c.class(want).unwrap());
-                if !self.c.is_a(g, w) {
-                    return Err(format!("{got} where {want} goes"));
-                }
-            }
+            (Ty::Object(g), Ty::Object(w)) if !self.c.is_a(g, w) => return Err(format!("{got} where {want} goes")),
+            (Ty::Object(_), Ty::Object(_)) => {}
             (a, b) if a == b => {}
             _ => return Err(format!("{got} where {want} goes")),
         }
-        Ok(())
+        self.value_at(e, d)
     }
 
-    /// `e`'s code: its type.
-    fn expr(&mut self, e: &Expr) -> R<String> {
-        Ok(match e {
+    /// `e`'s own value put in `d`.
+    fn value_at(&mut self, e: &Expr, d: Reg) -> R<()> {
+        match e {
             Expr::Literal(l) => match crate::lua::literal_type(l) {
-                Some("boolean") => {
-                    self.emit(Op::Bool(l == "true"));
-                    "boolean".into()
-                }
-                Some("string") => {
-                    let s = string_value(l).ok_or_else(|| format!("a string {l}"))?;
-                    let i = self.c.string(s.as_bytes());
-                    self.emit(Op::Str(i));
-                    "string".into()
-                }
-                Some("real") => {
-                    let v: f64 = l.parse().map_err(|_| format!("a real {l}"))?;
-                    self.emit(Op::Real((v as f32).to_bits()));
-                    "real".into()
-                }
-                Some(_) => {
-                    self.emit(Op::Int(int_literal(l).ok_or_else(|| format!("an integer {l}"))?));
-                    "integer".into()
-                }
-                None => {
-                    self.emit(Op::Zero(Ty::Handle));
-                    "handle".into()
-                }
+                Some("boolean") => self.emit(Op::Bool { d, v: l == "true" }),
+                None => self.emit(Op::Null { d }),
+                // Read as jass-rs reads it (the game's reading).
+                Some(_) => match literal(l)? {
+                    TokenKind::Str(v) => {
+                        let s = self.c.string(&v);
+                        self.emit(Op::Str { d, s })
+                    }
+                    TokenKind::Real(v) => self.emit(Op::Real { d, v: (v as f32).to_bits() }),
+                    TokenKind::Int(v) => self.emit(Op::Int { d, v: v as u32 as i32 }),
+                    _ => return Err(format!("a literal {l}")),
+                },
             },
             Expr::Var(n) => match self.place(n)? {
-                Place::Local(i, t) => {
-                    self.emit(Op::Local(i));
-                    t
-                }
-                Place::Global(g, t) => {
-                    self.emit(Op::Global(g));
-                    t
-                }
+                Place::Local(s, _) if s == d => return Ok(()),
+                Place::Local(s, _) => self.emit(Op::Move { d, s }),
+                Place::Global(g, _) => self.emit(Op::Global { d, g }),
                 _ => return Err(format!("{n} is an array")),
             },
             Expr::Index(n, i) => {
                 let p = self.place(n)?;
-                self.expr_as(i, "integer")?;
+                let i = self.expr_reg(i, "integer")?;
                 match p {
-                    Place::LocalArray(a, t) => {
-                        self.emit(Op::LocalArray(a));
-                        t
-                    }
-                    Place::GlobalArray(g, t) => {
-                        self.emit(Op::GlobalArray(g));
-                        t
-                    }
+                    Place::LocalArray(a, _) => self.emit(Op::LocalArray { d, a, i }),
+                    Place::GlobalArray(g, _) => self.emit(Op::GlobalArray { d, g, i }),
                     _ => return Err(format!("{n} isn't an array")),
                 }
             }
-            Expr::Call(c) => self.call(c)?.ok_or_else(|| format!("{} returns nothing", c.name))?,
+            Expr::Call(c) => {
+                self.call(c, d)?.ok_or_else(|| format!("{} returns nothing", c.name))?;
+                return Ok(());
+            }
             Expr::Code(f) => {
                 let f = self.c.function(f)?;
-                self.emit(Op::Code(f));
-                "code".into()
+                self.emit(Op::Code { d, f })
             }
             Expr::Unary(op, x) => match op {
                 UnaryOp::Not => {
-                    self.expr_as(x, "boolean")?;
-                    self.emit(Op::Not);
-                    "boolean".into()
+                    let s = self.expr_reg(x, "boolean")?;
+                    self.emit(Op::Unary { op: Un::Not, d, s })
                 }
-                UnaryOp::Plus => self.expr(x)?,
+                UnaryOp::Plus => return self.value_at(x, d),
                 UnaryOp::Neg => {
-                    let t = self.expr(x)?;
-                    match t.as_str() {
-                        "real" => self.emit(Op::NegR),
-                        "integer" => self.emit(Op::NegI),
+                    let t = self.type_of(x)?.unwrap_or_default();
+                    let op = match t.as_str() {
+                        "real" => Un::NegR,
+                        "integer" => Un::NegI,
                         t => return Err(format!("-{t}")),
                     };
-                    t
+                    let s = self.expr_reg(x, &t)?;
+                    self.emit(Op::Unary { op, d, s })
                 }
             },
-            Expr::Binary(a, op, b) => self.binary(a, *op, b)?,
+            Expr::Binary(a, op, b) => {
+                self.binary(a, *op, b, d)?;
+                return Ok(());
+            }
             Expr::Member(o, f) => {
                 let c = self.class_of(o)?;
-                let (i, t) = self.field(c, f, false)?;
-                self.expr(o)?;
-                self.emit(Op::Field(i));
-                t
+                let (i, _) = self.field(c, f, false)?;
+                let o = self.expr_reg(o, &self.c.classes[c as usize].name.clone())?;
+                self.emit(Op::Field { d, o, i })
             }
             Expr::Element(a, i) => {
                 let Expr::Member(o, f) = &**a else { return Err("an element of what isn't a field".into()) };
                 let c = self.class_of(o)?;
-                let (k, t) = self.field(c, f, true)?;
-                self.expr(o)?;
-                self.expr_as(i, "integer")?;
-                self.emit(Op::FieldArray(k));
-                t
+                let (a, _) = self.field(c, f, true)?;
+                let o = self.expr_reg(o, &self.c.classes[c as usize].name.clone())?;
+                let i = self.expr_reg(i, "integer")?;
+                self.emit(Op::FieldArray { d, o, a, i })
             }
-            Expr::Method(mc) => self.method_call(mc)?.ok_or_else(|| format!("{} returns nothing", mc.name))?,
-        })
+            Expr::Method(mc) => {
+                self.method_call(mc, d)?.ok_or_else(|| format!("{} returns nothing", mc.name))?;
+                return Ok(());
+            }
+        };
+        Ok(())
     }
 
-    fn binary(&mut self, a: &Expr, op: BinOp, b: &Expr) -> R<String> {
+    /// `a op b` put in `d`: its type.
+    fn binary(&mut self, a: &Expr, op: BinOp, b: &Expr, d: Reg) -> R<String> {
         if matches!(op, BinOp::And | BinOp::Or) {
-            self.expr_as(a, "boolean")?;
-            let j = self.emit(if op == BinOp::And { Op::AndJump(0) } else { Op::OrJump(0) });
-            self.expr_as(b, "boolean")?;
+            // Into a temporary if `d` is a variable (`b` may read it).
+            let t = if (d as usize) < self.vars.len() { self.temp(Ty::Bool) } else { d };
+            self.expr_at(a, "boolean", t)?;
+            let j = self.emit(if op == BinOp::And { Op::JumpIfNot { c: t, to: 0 } } else { Op::JumpIf { c: t, to: 0 } });
+            self.expr_at(b, "boolean", t)?;
             let h = self.here();
             self.patch(j, h);
+            if t != d {
+                self.emit(Op::Move { d, s: t });
+            }
             return Ok("boolean".into());
         }
         let (ta, tb) = (self.type_of(a)?, self.type_of(b)?);
@@ -470,8 +579,6 @@ impl Body<'_> {
             (None, Some(y)) => y.to_string(),
             (None, None) => "handle".into(),
         };
-        self.expr_as(a, &t)?;
-        self.expr_as(b, &t)?;
         let ty = self.c.ty(&t)?;
         let cmp = match ty {
             Ty::Int => Cmp::Int,
@@ -479,61 +586,72 @@ impl Body<'_> {
             Ty::Bool => Cmp::Bool,
             Ty::Str => Cmp::Str,
             Ty::Code => Cmp::Code,
-            Ty::Object => Cmp::Object,
+            Ty::Object(_) => Cmp::Object,
             _ => Cmp::Handle,
         };
         let (o, r) = match (op, ty) {
-            (BinOp::Add, Ty::Int) => (Op::AddI, "integer"),
-            (BinOp::Add, Ty::Real) => (Op::AddR, "real"),
-            (BinOp::Add, Ty::Str) => (Op::Concat, "string"),
-            (BinOp::Sub, Ty::Int) => (Op::SubI, "integer"),
-            (BinOp::Sub, Ty::Real) => (Op::SubR, "real"),
-            (BinOp::Mul, Ty::Int) => (Op::MulI, "integer"),
-            (BinOp::Mul, Ty::Real) => (Op::MulR, "real"),
-            (BinOp::Div, Ty::Int) => (Op::DivI, "integer"),
-            (BinOp::Div, Ty::Real) => (Op::DivR, "real"),
-            (BinOp::Mod, Ty::Int) => (Op::ModI, "integer"),
-            (BinOp::Eq, _) => (Op::Eq(cmp), "boolean"),
-            (BinOp::NotEq, _) => (Op::Ne(cmp), "boolean"),
-            (BinOp::Lt, Ty::Int) => (Op::LtI, "boolean"),
-            (BinOp::LtEq, Ty::Int) => (Op::LeI, "boolean"),
-            (BinOp::Gt, Ty::Int) => (Op::GtI, "boolean"),
-            (BinOp::GtEq, Ty::Int) => (Op::GeI, "boolean"),
-            (BinOp::Lt, Ty::Real) => (Op::LtR, "boolean"),
-            (BinOp::LtEq, Ty::Real) => (Op::LeR, "boolean"),
-            (BinOp::Gt, Ty::Real) => (Op::GtR, "boolean"),
-            (BinOp::GtEq, Ty::Real) => (Op::GeR, "boolean"),
+            (BinOp::Add, Ty::Int) => (Bin::AddI, "integer"),
+            (BinOp::Add, Ty::Real) => (Bin::AddR, "real"),
+            (BinOp::Add, Ty::Str) => (Bin::Concat, "string"),
+            (BinOp::Sub, Ty::Int) => (Bin::SubI, "integer"),
+            (BinOp::Sub, Ty::Real) => (Bin::SubR, "real"),
+            (BinOp::Mul, Ty::Int) => (Bin::MulI, "integer"),
+            (BinOp::Mul, Ty::Real) => (Bin::MulR, "real"),
+            (BinOp::Div, Ty::Int) => (Bin::DivI, "integer"),
+            (BinOp::Div, Ty::Real) => (Bin::DivR, "real"),
+            (BinOp::Mod, Ty::Int) => (Bin::ModI, "integer"),
+            (BinOp::Eq, _) => (Bin::Eq(cmp), "boolean"),
+            (BinOp::NotEq, _) => (Bin::Ne(cmp), "boolean"),
+            (BinOp::Lt, Ty::Int) => (Bin::LtI, "boolean"),
+            (BinOp::LtEq, Ty::Int) => (Bin::LeI, "boolean"),
+            (BinOp::Gt, Ty::Int) => (Bin::GtI, "boolean"),
+            (BinOp::GtEq, Ty::Int) => (Bin::GeI, "boolean"),
+            (BinOp::Lt, Ty::Real) => (Bin::LtR, "boolean"),
+            (BinOp::LtEq, Ty::Real) => (Bin::LeR, "boolean"),
+            (BinOp::Gt, Ty::Real) => (Bin::GtR, "boolean"),
+            (BinOp::GtEq, Ty::Real) => (Bin::GeR, "boolean"),
             (op, _) => return Err(format!("{op:?} of {t}")),
         };
-        self.emit(o);
+        let ra = self.expr_reg(a, &t)?;
+        let rb = self.expr_reg(b, &t)?;
+        self.emit(Op::Binary { op: o, d, a: ra, b: rb });
         Ok(r.into())
     }
 
-    fn args(&mut self, name: &str, args: &[Expr], params: &[String]) -> R<()> {
+    /// `args` put in a block of `params`' types (`first` before them, if
+    /// given: an object, the block's first): the block.
+    fn args(&mut self, name: &str, first: Option<(&Expr, String)>, args: &[Expr], params: &[String]) -> R<Reg> {
         if params.len() != args.len() {
             return Err(format!("{name} takes {} arguments, given {}", params.len(), args.len()));
         }
-        for (a, t) in args.iter().zip(params) {
-            self.expr_as(a, t)?;
+        let all: Vec<String> = first.iter().map(|f| f.1.clone()).chain(params.iter().cloned()).collect();
+        let ts = all.iter().map(|t| self.c.ty(t)).collect::<R<Vec<_>>>()?;
+        let base = self.block(&ts);
+        let exprs: Vec<&Expr> = first.iter().map(|f| f.0).chain(args).collect();
+        for (k, (e, t)) in exprs.into_iter().zip(&all).enumerate() {
+            self.expr_at(e, t, base + k as Reg)?;
         }
-        Ok(())
+        Ok(base)
     }
 
-    /// A call: what it returns.
-    fn call(&mut self, c: &Call) -> R<Option<String>> {
+    /// A call, its value put in `d` ([`NONE`]: not kept): what it returns.
+    fn call(&mut self, c: &Call, d: Reg) -> R<Option<String>> {
         if let Some(t) = c.name.strip_prefix("wcb__cast__") {
             let k = self.c.class(t).ok_or_else(|| format!("{t} isn't a struct"))?;
             let [x] = &c.args[..] else { return Err("a cast of one value".into()) };
-            let got = self.expr(x)?;
+            let got = self.type_of(x)?.unwrap_or_default();
             if self.c.class(&got).is_none() {
                 return Err(format!("{got} cast to {t}"));
             }
-            self.emit(Op::Cast(k));
+            let s = self.expr_reg(x, &got)?;
+            let d = if d == NONE { self.temp(Ty::Object(k)) } else { d };
+            self.emit(Op::Cast { d, s, class: k });
             return Ok(Some(t.into()));
         }
         if c.name == "wcb__same" {
             let [a, b] = &c.args[..] else { return Err("wcb__same of two values".into()) };
-            self.binary(a, BinOp::Eq, b)?;
+            let d = if d == NONE { self.temp(Ty::Bool) } else { d };
+            self.binary(a, BinOp::Eq, b, d)?;
             return Ok(Some("boolean".into()));
         }
         if c.name == "wcb__null" {
@@ -544,61 +662,59 @@ impl Body<'_> {
         // or not: `c` run in a thread of its own, as `ExecuteFunc` runs.
         if c.name == "ExecuteCode" {
             let [x] = &c.args[..] else { return Err("ExecuteCode takes a code".into()) };
-            self.expr_as(x, "code")?;
-            self.emit(Op::Execute);
+            let c = self.expr_reg(x, "code")?;
+            self.emit(Op::Execute { c });
             return Ok(None);
         }
-        // `P::m(...)`: the parent's method, on `this`.
+        // `P::m(...)`: the parent's method, on `this`, not dispatched.
         if let Some((class, m)) = c.name.split_once("::") {
             let k = self.c.class(class).ok_or_else(|| format!("{class} isn't a struct"))?;
-            let (slot, sig) = self.method(k, m)?;
-            let f = self.c.program.classes[k as usize].methods[slot as usize];
-            self.expr(&Expr::var("this"))?;
-            self.args(&c.name, &c.args, &sig.params)?;
-            self.emit(Op::Call(f));
+            let (_, f, sig) = self.method(k, m)?;
+            let this = Expr::var("this");
+            let args = self.args(&c.name, Some((&this, class.to_string())), &c.args, &sig.params)?;
+            self.emit(Op::Call { f, args, d });
             return Ok(sig.returns);
         }
         let (callee, sig) = self.sig(&c.name)?;
-        self.args(&c.name, &c.args, &sig.params)?;
+        let args = self.args(&c.name, None, &c.args, &sig.params)?;
         self.emit(match callee {
-            Callee::Function(f) => Op::Call(f),
-            Callee::Native(n) => Op::Native(n),
+            Callee::Function(f) => Op::Call { f, args, d },
+            Callee::Native(n) => Op::Native { n, args, d },
         });
         Ok(sig.returns)
     }
 
-    fn method_call(&mut self, mc: &MethodCall) -> R<Option<String>> {
+    fn method_call(&mut self, mc: &MethodCall, d: Reg) -> R<Option<String>> {
         let c = self.class_of(&mc.object)?;
-        self.expr(&mc.object)?;
+        let class = self.c.classes[c as usize].name.clone();
         if mc.name == "wcb__type" {
-            self.emit(Op::TypeId);
+            let o = self.expr_reg(&mc.object, &class)?;
+            let d = if d == NONE { self.temp(Ty::Int) } else { d };
+            self.emit(Op::TypeId { d, o });
             return Ok(Some("integer".into()));
         }
-        let (slot, sig) = self.method(c, &mc.name)?;
-        self.args(&mc.name, &mc.args, &sig.params)?;
-        self.emit(Op::CallMethod { slot, args: mc.args.len() as u8 });
+        let (slot, _, sig) = self.method(c, &mc.name)?;
+        let args = self.args(&mc.name, Some((&mc.object, class)), &mc.args, &sig.params)?;
+        self.emit(Op::CallMethod { slot, args, d });
         Ok(sig.returns)
     }
 
     fn set(&mut self, name: &str, index: Option<&Expr>, value: &Expr) -> R<()> {
         match (self.place(name)?, index) {
-            (Place::Local(i, t), None) => {
-                self.expr_as(value, &t)?;
-                self.emit(Op::SetLocal(i));
-            }
+            (Place::Local(r, t), None) => self.expr_at(value, &t, r)?,
             (Place::Global(g, t), None) => {
-                self.expr_as(value, &t)?;
-                self.emit(Op::SetGlobal(g));
+                let s = self.expr_reg(value, &t)?;
+                self.emit(Op::SetGlobal { g, s });
             }
             (Place::LocalArray(a, t), Some(i)) => {
-                self.expr_as(i, "integer")?;
-                self.expr_as(value, &t)?;
-                self.emit(Op::SetLocalArray(a));
+                let i = self.expr_reg(i, "integer")?;
+                let s = self.expr_reg(value, &t)?;
+                self.emit(Op::SetLocalArray { a, i, s });
             }
             (Place::GlobalArray(g, t), Some(i)) => {
-                self.expr_as(i, "integer")?;
-                self.expr_as(value, &t)?;
-                self.emit(Op::SetGlobalArray(g));
+                let i = self.expr_reg(i, "integer")?;
+                let s = self.expr_reg(value, &t)?;
+                self.emit(Op::SetGlobalArray { g, i, s });
             }
             _ => return Err(format!("set {name}: an array and its index don't match")),
         }
@@ -610,6 +726,7 @@ impl Body<'_> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<()> {
+        self.free();
         match s {
             Stmt::Local { line, .. }
             | Stmt::Set { line, .. }
@@ -625,12 +742,11 @@ impl Body<'_> {
             | Stmt::StaticIf { line, .. } => self.line = *line as u32,
         }
         match s {
-            Stmt::Local { ty, name, array, init, .. } => {
-                self.c.ty(ty)?;
+            Stmt::Local { name, array, init, .. } => {
                 if *array {
-                    self.arrays.push((name.clone(), ty.clone()));
+                    self.seen_arrays += 1;
                 } else {
-                    self.locals.push((name.clone(), ty.clone()));
+                    self.seen += 1;
                     if let Some(e) = init {
                         self.set(name, None, e)?;
                     }
@@ -638,35 +754,33 @@ impl Body<'_> {
             }
             Stmt::Set { name, index, value, .. } => self.set(name, index.as_ref(), value)?,
             Stmt::Call { call, .. } => {
-                if self.call(call)?.is_some() {
-                    self.emit(Op::Pop);
-                }
+                self.call(call, NONE)?;
             }
             Stmt::CallMethod { call, .. } => {
-                if self.method_call(call)?.is_some() {
-                    self.emit(Op::Pop);
-                }
+                self.method_call(call, NONE)?;
             }
             Stmt::SetMember { object, name, index, value, .. } => {
                 let c = self.class_of(object)?;
+                let class = self.c.classes[c as usize].name.clone();
                 let (i, t) = self.field(c, name, index.is_some())?;
-                self.expr(object)?;
+                let o = self.expr_reg(object, &class)?;
                 if let Some(x) = index {
-                    self.expr_as(x, "integer")?;
-                    self.expr_as(value, &t)?;
-                    self.emit(Op::SetFieldArray(i));
+                    let x = self.expr_reg(x, "integer")?;
+                    let s = self.expr_reg(value, &t)?;
+                    self.emit(Op::SetFieldArray { o, a: i, i: x, s });
                 } else {
-                    self.expr_as(value, &t)?;
-                    self.emit(Op::SetField(i));
+                    let s = self.expr_reg(value, &t)?;
+                    self.emit(Op::SetField { o, i, s });
                 }
             }
             Stmt::If { branches, otherwise, .. } => {
                 let mut ends = Vec::new();
                 for (cond, body) in branches {
-                    self.expr_as(cond, "boolean")?;
-                    let skip = self.emit(Op::JumpIfFalse(0));
+                    self.free();
+                    let c = self.expr_reg(cond, "boolean")?;
+                    let skip = self.emit(Op::JumpIfNot { c, to: 0 });
                     self.stmts(body)?;
-                    ends.push(self.emit(Op::Jump(0)));
+                    ends.push(self.emit(Op::Jump { to: 0 }));
                     let h = self.here();
                     self.patch(skip, h);
                 }
@@ -682,21 +796,21 @@ impl Body<'_> {
                 let start = self.here();
                 self.exits.push(Vec::new());
                 self.stmts(body)?;
-                self.emit(Op::Jump(start));
+                self.emit(Op::Jump { to: start });
                 let h = self.here();
                 for j in self.exits.pop().unwrap_or_default() {
                     self.patch(j, h);
                 }
             }
             Stmt::ExitWhen { cond, .. } => {
-                self.expr_as(cond, "boolean")?;
-                let j = self.emit(Op::JumpIfTrue(0));
+                let c = self.expr_reg(cond, "boolean")?;
+                let j = self.emit(Op::JumpIf { c, to: 0 });
                 self.exits.last_mut().ok_or("exitwhen outside a loop")?.push(j);
             }
             Stmt::Return { value, .. } => match (value, self.returns.clone()) {
                 (Some(v), Some(t)) => {
-                    self.expr_as(v, &t)?;
-                    self.emit(Op::ReturnValue);
+                    let s = self.expr_reg(v, &t)?;
+                    self.emit(Op::ReturnValue { s });
                 }
                 (None, _) => {
                     self.emit(Op::Return);
@@ -707,6 +821,7 @@ impl Body<'_> {
             Stmt::Debug { .. } => {}
             Stmt::SetElement { .. } | Stmt::StaticIf { .. } => return Err("not lowered".into()),
         }
+        self.free();
         Ok(())
     }
 
@@ -718,8 +833,9 @@ impl Body<'_> {
             }
             Some(t) => {
                 let t = self.c.ty(&t)?;
-                self.emit(Op::Zero(t));
-                self.emit(Op::ReturnValue);
+                let s = self.temp(t);
+                self.emit(Op::Null { d: s });
+                self.emit(Op::ReturnValue { s });
             }
         }
         Ok(())
@@ -763,6 +879,40 @@ fn execute_func_unrolled(m: &mut Module, blizzard: &Module) -> Result<(), Vec<Er
     if problems.is_empty() { Ok(()) } else { Err(problems) }
 }
 
+/// The program of the game's strict JASS (what it compiles when it loads
+/// a map: `common.j`, `Blizzard.j`, `war3map.j`; or an AI's: `common.j`,
+/// `common.ai`, the `.ai`), each source its name and bytes: what wc3-run
+/// runs instead of the game's VM. As the game reads it: a source UTF-8 as
+/// it is, else each byte a character (Latin-1), a string's bytes kept
+/// either way (a rawcode of bytes past 127 in a source not UTF-8 jass-rs
+/// can't read: refused, the game's VM runs it); no preprocessor, nothing lowered or reordered; `ExecuteFunc` the game's
+/// native (its name looked up as the game runs). The second source's
+/// functions and globals come before the last's, as the game's do.
+pub fn strict(sources: &[(&str, &[u8])]) -> Result<Program, String> {
+    use crate::from_jass::{Source, module_strict};
+    let mut latin1 = HashSet::new();
+    let texts: Vec<(&str, String)> = sources
+        .iter()
+        .map(|(n, b)| match std::str::from_utf8(b) {
+            Ok(t) => (*n, t.to_string()),
+            Err(_) => {
+                latin1.insert(n.to_string());
+                (*n, b.iter().map(|&c| c as char).collect())
+            }
+        })
+        .collect();
+    let read = |k: usize| match texts.get(k) {
+        Some((name, text)) => module_strict(&[Source { name, text }]).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ")),
+        None => Ok(Module::default()),
+    };
+    let (common, second, script) = match texts.len() {
+        3 => (read(0)?, read(1)?, read(2)?),
+        2 => (read(0)?, Module::default(), read(1)?),
+        n => return Err(format!("{n} sources: common.j, then Blizzard.j or common.ai, then the script")),
+    };
+    program_with(&script, &common, &second, latin1).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "))
+}
+
 /// The program's file in a map, beside `war3map.j`.
 pub const FILE: &str = "war3map.jvm";
 
@@ -770,6 +920,11 @@ pub const FILE: &str = "war3map.jvm";
 /// a script's: [`crate::jass::classes_made`]), the game's `common` and
 /// `blizzard` before it.
 pub fn program(m: &Module, common: &Module, blizzard: &Module) -> Result<Program, Vec<Error>> {
+    program_with(m, common, blizzard, HashSet::new())
+}
+
+/// [`program`], the sources named in `latin1_files` read as Latin-1.
+fn program_with(m: &Module, common: &Module, blizzard: &Module, latin1_files: HashSet<String>) -> Result<Program, Vec<Error>> {
     let fail = |origin: &Origin, e: String| vec![Error { origin: origin.clone(), message: e }];
     let build = Origin::file("the build");
     let mut c = Compiler {
@@ -780,6 +935,8 @@ pub fn program(m: &Module, common: &Module, blizzard: &Module) -> Result<Program
         globals: HashMap::new(),
         program: Program::default(),
         strings: HashMap::new(),
+        latin1_files,
+        latin1: false,
     };
     for t in common.types.iter().chain(&blizzard.types).chain(&m.types) {
         c.handles.insert(t.name.clone());
@@ -946,16 +1103,17 @@ pub fn program(m: &Module, common: &Module, blizzard: &Module) -> Result<Program
         let id = decl(&mut c, "id", vec![o.clone()], Some("integer".into())).map_err(|e| fail(&build, e))?;
         let dealloc = decl(&mut c, "deallocate", vec![o.clone()], None).map_err(|e| fail(&build, e))?;
         let destroy = decl(&mut c, "destroy", vec![o.clone()], None).map_err(|e| fail(&build, e))?;
-        helpers.push((at, vec![Op::Local(0), Op::At(family), Op::ReturnValue]));
-        helpers.push((id, vec![Op::Local(0), Op::Number, Op::ReturnValue]));
-        helpers.push((dealloc, vec![Op::Local(0), Op::Number, Op::Int(0), Op::Eq(Cmp::Int), Op::JumpIfTrue(7), Op::Local(0), Op::Release, Op::Return]));
-        helpers.push((
-            destroy,
-            vec![Op::Local(0), Op::Number, Op::Int(0), Op::Eq(Cmp::Int), Op::JumpIfTrue(9), Op::Local(0), Op::CallMethod { slot: 0, args: 0 }, Op::Local(0), Op::Release, Op::Return],
-        ));
+        let obj = Ty::Object(r);
+        helpers.push((at, vec![obj], vec![Op::At { d: 1, family, i: 0 }, Op::ReturnValue { s: 1 }]));
+        helpers.push((id, vec![Ty::Int], vec![Op::Number { d: 1, o: 0 }, Op::ReturnValue { s: 1 }]));
+        // Given back once: a number 0 (destroyed, or null) nothing.
+        let zero = [Op::Number { d: 1, o: 0 }, Op::Int { d: 2, v: 0 }, Op::Binary { op: Bin::Eq(Cmp::Int), d: 3, a: 1, b: 2 }];
+        let more = vec![Ty::Int, Ty::Int, Ty::Bool];
+        helpers.push((dealloc, more.clone(), [&zero[..], &[Op::JumpIf { c: 3, to: 5 }, Op::Release { o: 0 }, Op::Return]].concat()));
+        helpers.push((destroy, more, [&zero[..], &[Op::JumpIf { c: 3, to: 6 }, Op::CallMethod { slot: 0, args: 0, d: NONE }, Op::Release { o: 0 }, Op::Return]].concat()));
     }
-    for (f, code) in helpers {
-        c.made(f, code);
+    for (f, more, code) in helpers {
+        c.made(f, &more, code);
     }
     let mut allocators = Vec::new();
     for st in &m.structs {
@@ -968,18 +1126,18 @@ pub fn program(m: &Module, common: &Module, blizzard: &Module) -> Result<Program
     let init = c.declare("<globals>", Sig { params: Vec::new(), returns: None }).map_err(|e| fail(&build, e))?;
     c.program.init = init;
     {
-        let mut b = Body { c: &mut c, locals: Vec::new(), arrays: Vec::new(), returns: None, code: Vec::new(), lines: Vec::new(), line: 0, exits: Vec::new() };
+        let mut b = Body::new(&mut c, Vec::new(), Vec::new(), &[], None).map_err(|e| fail(&build, e))?;
         for g in &globals {
             if let Some(e) = &g.init {
+                b.free();
+                b.c.latin1 = b.c.latin1_files.contains(&g.origin.file);
                 b.line = g.origin.line as u32;
                 b.set(&g.name, None, e).map_err(|e| fail(&g.origin, format!("{}: {e}", g.name)))?;
             }
         }
         b.end().map_err(|e| fail(&build, e))?;
-        let (code, lines) = (b.code, b.lines);
-        let func = &mut c.program.functions[init as usize];
-        func.code = code;
-        func.lines = lines;
+        let made = b.finish().map_err(|e| fail(&build, e))?;
+        c.install(init, made);
     }
     // The allocators: a new object, its fields' values (its parents'
     // first) set.
@@ -989,9 +1147,8 @@ pub fn program(m: &Module, common: &Module, blizzard: &Module) -> Result<Program
         while let Some(p) = c.classes[*chain.last().unwrap() as usize].parent {
             chain.push(p);
         }
-        let mut b = Body { c: &mut c, locals: vec![("this".into(), class_name.clone())], arrays: Vec::new(), returns: Some(class_name), code: Vec::new(), lines: Vec::new(), line: 0, exits: Vec::new() };
-        b.emit(Op::New(k));
-        b.emit(Op::SetLocal(0));
+        let mut b = Body::new(&mut c, Vec::new(), vec![("this".into(), class_name.clone())], &[], Some(class_name)).map_err(|e| fail(&build, e))?;
+        b.emit(Op::New { d: 0, class: k });
         for &x in chain.iter().rev() {
             let name = b.c.classes[x as usize].name.clone();
             let fields = m.interfaces.iter().find(|i| i.name == name).map(|i| &i.fields).or_else(|| m.structs.iter().find(|s| s.name == name).map(|s| &s.fields));
@@ -1002,13 +1159,9 @@ pub fn program(m: &Module, common: &Module, blizzard: &Module) -> Result<Program
                 }
             }
         }
-        b.emit(Op::Local(0));
-        b.emit(Op::ReturnValue);
-        let (code, lines) = (b.code, b.lines);
-        let func = &mut c.program.functions[f as usize];
-        func.locals = vec![Ty::Object];
-        func.code = code;
-        func.lines = lines;
+        b.emit(Op::ReturnValue { s: 0 });
+        let made = b.finish().map_err(|e| fail(&build, e))?;
+        c.install(f, made);
     }
     // `wcb__onDestroy`: the class's own `onDestroy`, then its parent's.
     for k in 0..c.classes.len() {
@@ -1016,50 +1169,46 @@ pub fn program(m: &Module, common: &Module, blizzard: &Module) -> Result<Program
         let f = tables[k][0];
         let mut code = Vec::new();
         if let Ok(own) = c.function(&format!("{name}.onDestroy__{name}")) {
-            code.extend([Op::Local(0), Op::Call(own)]);
+            code.push(Op::Call { f: own, args: 0, d: NONE });
         }
         if let Some(p) = c.classes[k].parent {
-            code.extend([Op::Local(0), Op::Call(tables[p as usize][0])]);
+            code.push(Op::Call { f: tables[p as usize][0], args: 0, d: NONE });
         }
         code.push(Op::Return);
-        c.made(f, code);
+        c.made(f, &[], code);
     }
     // An interface's methods: its `defaults`, or nothing's value.
     for (f, defaults, returns) in interface_defaults {
-        let params = c.program.functions[f as usize].params.clone();
-        let mut b = Body { c: &mut c, locals: Vec::new(), arrays: Vec::new(), returns: returns.clone(), code: Vec::new(), lines: Vec::new(), line: 0, exits: Vec::new() };
+        let params = c.program.functions[f as usize].params.len();
+        let names = (0..params).map(|k| (format!("wcb__p{k}"), String::new())).collect::<Vec<_>>();
+        let tys = c.program.functions[f as usize].params.clone();
+        // Its parameters by type (they're not read): registers of theirs.
+        let mut b = Body::new(&mut c, Vec::new(), Vec::new(), &[], returns.clone()).map_err(|e| fail(&build, e))?;
+        b.vars = names;
+        b.seen = params;
+        b.regs = tys;
         if let (Some(d), Some(t)) = (defaults, &returns) {
-            b.expr_as(&d, t).map_err(|e| fail(&build, e))?;
-            b.emit(Op::ReturnValue);
+            let s = b.expr_reg(&d, t).map_err(|e| fail(&build, e))?;
+            b.emit(Op::ReturnValue { s });
         }
         b.end().map_err(|e| fail(&build, e))?;
-        let (code, lines) = (b.code, b.lines);
-        let func = &mut c.program.functions[f as usize];
-        func.locals = params;
-        func.code = code;
-        func.lines = lines;
+        let made = b.finish().map_err(|e| fail(&build, e))?;
+        c.install(f, made);
     }
     // The functions' and methods' bodies.
     for (i, f, class) in bodies {
-        let mut locals: Vec<(String, String)> = Vec::new();
+        let mut params: Vec<(String, String)> = Vec::new();
         if let Some(k) = class {
-            locals.push(("this".into(), c.classes[k as usize].name.clone()));
+            params.push(("this".into(), c.classes[k as usize].name.clone()));
         }
-        locals.extend(f.sig.params.iter().map(|p| (p.name.clone(), p.ty.clone())));
-        let mut b = Body { c: &mut c, locals, arrays: Vec::new(), returns: f.sig.returns.clone(), code: Vec::new(), lines: Vec::new(), line: f.origin.line as u32, exits: Vec::new() };
+        params.extend(f.sig.params.iter().map(|p| (p.name.clone(), p.ty.clone())));
+        c.latin1 = c.latin1_files.contains(&f.origin.file);
+        let mut b = Body::new(&mut c, params, Vec::new(), &f.body, f.sig.returns.clone()).map_err(|e| fail(&f.origin, format!("{}: {e}", f.sig.name)))?;
+        b.line = f.origin.line as u32;
         let done = b.stmts(&f.body).and_then(|_| b.end());
-        if let Err(e) = done {
-            let origin = Origin { file: f.origin.file.clone(), line: b.line as usize };
-            return Err(fail(&origin, format!("{}: {e}", f.sig.name)));
-        }
-        let (locals, arrays, code, lines) = (b.locals, b.arrays, b.code, b.lines);
-        let locals = locals.iter().map(|l| c.ty(&l.1)).collect::<R<_>>().map_err(|e| fail(&f.origin, e))?;
-        let arrays = arrays.iter().map(|l| c.ty(&l.1)).collect::<R<_>>().map_err(|e| fail(&f.origin, e))?;
-        let func = &mut c.program.functions[i as usize];
-        func.locals = locals;
-        func.arrays = arrays;
-        func.code = code;
-        func.lines = lines;
+        let origin = Origin { file: f.origin.file.clone(), line: b.line as usize };
+        let made = done.and_then(|_| b.finish()).map_err(|e| fail(&origin, format!("{}: {e}", f.sig.name)))?;
+        c.install(i, made);
     }
     Ok(c.program)
 }
