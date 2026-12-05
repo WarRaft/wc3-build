@@ -1633,7 +1633,7 @@ impl Cx<'_> {
         };
         // A struct is an integer here (its number).
         let same = |a: &str, b: &str| a == b || [a, b].iter().all(|t| *t == "integer" || self.types.infos.contains_key(*t) || self.types.functions.contains_key(*t));
-        let fits = |sig: &Signature| takes.len() == sig.params.len() && takes.iter().zip(&sig.params).all(|(a, b)| same(a, &b.ty)) && !returns.as_deref().zip(sig.returns.as_deref()).is_some_and(|(a, b)| !same(a, b)) && returns.is_some() == sig.returns.is_some();
+        let fits = |sig: &Signature| takes.len() == sig.params.len() && takes.iter().zip(&sig.params).all(|(a, b)| same(a, &b.ty)) && returns.as_deref().zip(sig.returns.as_deref()).is_none_or(|(a, b)| same(a, b)) && returns.is_some() == sig.returns.is_some();
         if !fits(sig) {
             // A function's name alone (`repeater(2.0, double)`, `S.m`): JassHelper
             // doesn't hold it to the interface ("this will not allow you to
@@ -2203,7 +2203,7 @@ impl Cx<'_> {
                     let (ca, cb) = (t.as_deref().is_some_and(|x| self.is_class(x)), tb.as_deref().is_some_and(|x| self.is_class(x)));
                     if ca || cb {
                         // Objects compared: the same one; with 0, none.
-                        if matches!(op, BinOp::Eq | BinOp::NotEq) && ((ca && cb) || (ca && is_zero(&b)) || (cb && is_zero(&a))) {
+                        if matches!(op, BinOp::Eq | BinOp::NotEq) && ((ca && (cb || is_zero(&b))) || (cb && is_zero(&a))) {
                             let side = |e: Expr| if is_zero(&e) { null_object() } else { e };
                             let same = Expr::call("wcb__same", vec![side(a), side(b)]);
                             let e = if op == BinOp::NotEq { Expr::Unary(UnaryOp::Not, Box::new(same)) } else { same };

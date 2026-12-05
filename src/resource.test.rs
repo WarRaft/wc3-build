@@ -17,7 +17,7 @@ fn the_order_the_game_tries() {
 #[test]
 fn the_first_found_wins() {
     let have = ["T\\Some.blp", "T\\Some.dds", "S\\A.wav"];
-    let read = |n: &str| have.contains(&n).then(|| n.len());
+    let read = |n: &str| have.contains(&n).then_some(n.len());
     assert_eq!(find("T\\Some.blp", Kind::Texture, read).map(|(n, _)| n), Some("T\\Some.dds".to_string()));
     assert_eq!(find("S\\A.flac", Kind::Sound, read).map(|(n, _)| n), Some("S\\A.wav".to_string()));
     assert_eq!(find("S\\B.wav", Kind::Sound, read), None);

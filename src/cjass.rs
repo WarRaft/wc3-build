@@ -67,11 +67,15 @@ struct Macro {
     defined: Spelling,
 }
 
+/// A macro a scope defined over one: its name, its overloads before (none:
+/// it wasn't one), its texts before; put back when the scope closes.
+type Hidden = (String, Option<Vec<Macro>>, Vec<(String, Macro)>);
+
 /// A scope open: see `Run::scopes`.
 struct Scope {
     depth: usize,
     deeper: bool,
-    hidden: Vec<(String, Option<Vec<Macro>>, Vec<(String, Macro)>)>,
+    hidden: Vec<Hidden>,
 }
 
 /// How deep macros may expand in each other.

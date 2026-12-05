@@ -75,8 +75,8 @@ pub fn translate(lines: Vec<Line>, feature: &dyn Fn(&str) -> bool) -> (Vec<Line>
             continue;
         }
         let t = line.text.trim_start();
-        if t.starts_with("//!") {
-            let d = t[3..].trim();
+        if let Some(d) = t.strip_prefix("//!") {
+            let d = d.trim();
             if d == "zinc" || d.starts_with("zinc ") {
                 zinc = true;
             } else if d == "endzinc" {
@@ -114,8 +114,8 @@ pub fn translate(lines: Vec<Line>, feature: &dyn Fn(&str) -> bool) -> (Vec<Line>
             continue;
         }
         let t = seg.text.trim().to_string();
-        if t.starts_with("//!") {
-            let d = t[3..].trim();
+        if let Some(d) = t.strip_prefix("//!") {
+            let d = d.trim();
             zinc = if d == "zinc" || d.starts_with("zinc ") { true } else if d == "endzinc" { false } else { zinc };
             out.push(seg);
             continue;
@@ -700,7 +700,7 @@ fn increments(line: &Line) -> (Line, Vec<Line>, Vec<Line>) {
                     break;
                 }
             }
-            if s < i && chars[s].is_ascii_alphabetic() || s < i && chars[s] == '_' || s < i && chars[s] == '.' {
+            if s < i && (chars[s].is_ascii_alphabetic() || chars[s] == '_' || chars[s] == '.') {
                 let name = part(line, s + 1, i + 1);
                 out.push_part(line, from, i + 1);
                 after.push(set(&name, op));

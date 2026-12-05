@@ -168,7 +168,7 @@ pub fn expr(text: &str) -> Result<Expr, String> {
 }
 
 fn add(m: &mut Module, f: &Source, p: &j::Program, errors: &mut Vec<Error>) {
-    let lines: Vec<&str> = parser_rs::lines::lines(&f.text).collect();
+    let lines: Vec<&str> = parser_rs::lines::lines(f.text).collect();
     let r = Reader { lines: &lines, file: f.name };
     r.items(m, f, &p.items, None, errors);
 }
