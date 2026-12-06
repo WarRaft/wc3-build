@@ -474,12 +474,23 @@ impl Reader<'_> {
         written(self.lines, span)
     }
 
+    /// A literal as written, without the parentheses around it (a
+    /// literal's span has them: `("1|r")` was taken as an integer).
+    fn literal(&self, span: j::Span) -> Option<String> {
+        let t = self.text(span)?;
+        let mut t = t.trim();
+        while t.len() >= 2 && t.starts_with('(') && t.ends_with(')') {
+            t = t[1..t.len() - 1].trim();
+        }
+        Some(t.to_string())
+    }
+
     fn expr(&self, e: &j::Expr) -> Expr {
         use j::ExprKind as K;
         match &e.kind {
-            K::IntLiteral(v) => Expr::Literal(self.text(e.span).unwrap_or_else(|| v.to_string())),
-            K::RealLiteral(v) => Expr::Literal(self.text(e.span).unwrap_or_else(|| format!("{v:?}"))),
-            K::StringLiteral(s) => Expr::Literal(self.text(e.span).unwrap_or_else(|| format!("{s:?}"))),
+            K::IntLiteral(v) => Expr::Literal(self.literal(e.span).unwrap_or_else(|| v.to_string())),
+            K::RealLiteral(v) => Expr::Literal(self.literal(e.span).unwrap_or_else(|| format!("{v:?}"))),
+            K::StringLiteral(s) => Expr::Literal(self.literal(e.span).unwrap_or_else(|| format!("{s:?}"))),
             K::BoolLiteral(b) => Expr::Literal(b.to_string()),
             K::Null => Expr::Literal("null".into()),
             K::Var(n) => Expr::Var(n.clone()),

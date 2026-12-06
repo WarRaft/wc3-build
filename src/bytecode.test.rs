@@ -416,6 +416,26 @@ endfunction
         assert_eq!(p, ["42", "3628800", "45", "3,-3,-2147483648", "5", "25", "65 1751543663 16 16 8"]);
     }
 
+    /// A literal in parentheses is the literal (its text had them, a
+    /// string was typed an integer: Last Guards' `(c[22]+("1|r"))`).
+    #[test]
+    fn literals_in_parentheses() {
+        let p = printed(
+            r#"
+globals
+    string array c
+endglobals
+function main takes nothing returns nothing
+    set c[22] = "x"
+    call Print((c[22] + ("1|r")))
+    call Print(( ("ab") ))
+    call Print(I2S((7)) + I2S(R2I((2.5) * 2)) + I2S(('A')))
+endfunction
+"#,
+        );
+        assert_eq!(p, ["x1|r", "ab", "7565"]);
+    }
+
     #[test]
     fn comparisons_and_logic() {
         let p = printed(
@@ -638,3 +658,4 @@ endfunction
         eprintln!("{ok} compiled, refused: {failed:#?}");
     }
 }
+
