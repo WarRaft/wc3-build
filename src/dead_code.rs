@@ -12,7 +12,7 @@ use crate::ir::*;
 
 /// The functions `ExecuteFunc` names in `body`; `None` when one is named
 /// only as the game runs.
-fn executed(body: &[Stmt], out: &mut HashSet<String>) -> bool {
+pub(crate) fn executed(body: &[Stmt], out: &mut HashSet<String>) -> bool {
     let mut known = true;
     each_call(body, &mut |c| {
         if c.name == "ExecuteFunc" {

@@ -556,7 +556,7 @@ endfunction
     }
 
     #[test]
-    fn handles_held_as_the_game_holds_them() {
+    fn handles_held_by_variables() {
         let (h, _) = run(r#"
 globals
     unit g = null
@@ -576,9 +576,9 @@ function main takes nothing returns nothing
 endfunction
 "#);
         let u = 0x100001;
-        // Held: u, g, Take's p and l; p let go on return, l not (the
-        // game's leak); ga[2] held and let go; u let go.
-        assert_eq!(h.held, [(u, true), (u, true), (u, true), (u, true), (u, false), (u, true), (u, false), (u, false)]);
+        // Held: u, g, Take's p and l; both let go on return (jass-vm's
+        // default: no leak of locals); ga[2] held and let go; u let go.
+        assert_eq!(h.held, [(u, true), (u, true), (u, true), (u, true), (u, false), (u, false), (u, true), (u, false), (u, false)]);
     }
 
     #[test]
@@ -684,4 +684,54 @@ endfunction
         crate::bytecode::declarations(script.as_bytes()).unwrap(),
         "globals\ninteger K\nstring array names\nunit u\nendglobals\nfunction F takes integer a, unit b returns real\nreturn 0.0\nendfunction\nfunction main takes nothing returns nothing\nendfunction\nfunction B takes nothing returns boolean\nreturn false\nendfunction\n"
     );
+}
+
+
+
+
+/// Blizzard.j's functions and globals the map names (and what those
+/// name) in its program, the rest not; all of them when an ExecuteFunc's
+/// name is known only as the game runs.
+#[test]
+fn only_blizzards_used() {
+    let common = "native Print takes string s returns nothing\nnative ExecuteFunc takes string f returns nothing\n";
+    let blizzard = r#"
+globals
+    integer bj_used = 1
+    integer bj_unused = 2
+    integer bj_byInit = 3
+    integer bj_init = 0
+    integer bj_made = Made()
+endglobals
+function Used takes nothing returns nothing
+    call Helper()
+    set bj_init = bj_byInit
+endfunction
+function Helper takes nothing returns nothing
+    set bj_used = 2
+endfunction
+function Unused takes nothing returns nothing
+    set bj_unused = 3
+endfunction
+function ByName takes nothing returns nothing
+endfunction
+function Made takes nothing returns integer
+    return 1
+endfunction
+function ByCode takes nothing returns nothing
+endfunction
+"#;
+    let names = |script: &str| {
+        let p = crate::bytecode::strict(&[("common.j", common.as_bytes()), ("Blizzard.j", blizzard.as_bytes()), ("war3map.j", script.as_bytes())]).unwrap();
+        let mut f: Vec<String> = p.functions.iter().map(|f| f.name.clone()).filter(|n| !n.starts_with("wcb") && n != "main").collect();
+        f.sort();
+        let mut g: Vec<String> = p.globals.iter().map(|g| g.name.clone()).collect();
+        g.sort();
+        (f, g)
+    };
+    let (f, g) = names("function main takes nothing returns nothing\ncall Used()\ncall ExecuteFunc(\"ByName\")\nset bj_used = 0\ncall Each(function ByCode)\nendfunction\nfunction Each takes code c returns nothing\nendfunction\n");
+    assert!(["ByCode", "ByName", "Helper", "Made", "Used"].iter().all(|n| f.contains(&n.to_string())) && !f.contains(&"Unused".to_string()), "{f:?}");
+    assert_eq!(g, ["bj_byInit", "bj_init", "bj_made", "bj_used"]);
+    let (f, _) = names("function main takes nothing returns nothing\nlocal string s = \"ByName\"\ncall ExecuteFunc(s)\nendfunction\n");
+    assert!(f.contains(&"Unused".to_string()), "{f:?}");
 }

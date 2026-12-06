@@ -920,6 +920,12 @@ pub fn strict(sources: &[(&str, &[u8])]) -> Result<Program, String> {
 /// returns: ours runs them, the game only their names and addresses).
 /// What the game parses then is a few lines a function, not the script.
 pub fn declarations(script: &[u8]) -> Result<String, String> {
+    declarations_kept(script, &|_| true)
+}
+
+/// [`declarations`] of the globals and functions `keep` says (natives and
+/// types all): Blizzard.j's those a map's program has.
+pub fn declarations_kept(script: &[u8], keep: &dyn Fn(&str) -> bool) -> Result<String, String> {
     use crate::from_jass::{Source, module_strict};
     use std::fmt::Write;
     let text = match std::str::from_utf8(script) {
@@ -937,7 +943,7 @@ pub fn declarations(script: &[u8]) -> Result<String, String> {
     }
     if !m.globals.is_empty() {
         out.push_str("globals\n");
-        for g in &m.globals {
+        for g in m.globals.iter().filter(|g| keep(&g.name)) {
             writeln!(out, "{}{} {}", g.ty, if g.array { " array" } else { "" }, g.name).unwrap();
         }
         out.push_str("endglobals\n");
@@ -945,7 +951,7 @@ pub fn declarations(script: &[u8]) -> Result<String, String> {
     for n in &m.natives {
         writeln!(out, "{}native {}", if n.sig.constant { "constant " } else { "" }, sig(&n.sig)).unwrap();
     }
-    for f in &m.functions {
+    for f in m.functions.iter().filter(|f| keep(&f.sig.name)) {
         writeln!(out, "function {}", sig(&f.sig)).unwrap();
         if let Some(r) = &f.sig.returns {
             let zero = match r.as_str() {
@@ -972,7 +978,67 @@ pub fn program(m: &Module, common: &Module, blizzard: &Module) -> Result<Program
 }
 
 /// [`program`], the sources named in `latin1_files` read as Latin-1.
+/// Blizzard.j's functions and globals the map uses: what its code names
+/// (calls, `function` values, variables, `ExecuteFunc("name")`), and what
+/// those name, through, and every global made by a call (its handle given
+/// as on the game's VM); the rest left out of its program (Blizzard.j is a
+/// library: 926 functions, a map uses tens). All of it when an
+/// `ExecuteFunc` names a function only as the game runs.
+fn blizzard_used(m: &Module, blizzard: &Module) -> Module {
+    use crate::angelscript::{names_in, names_in_global};
+    use crate::dead_code::executed;
+    let as_body = |e: &Expr| vec![Stmt::Return { value: Some(e.clone()), line: 0 }];
+    let mut queue: Vec<String> = Vec::new();
+    let mut by_name = HashSet::new();
+    let mut known = true;
+    let mut bodies: Vec<&[Stmt]> = m.functions.iter().map(|f| f.body.as_slice()).collect();
+    for st in &m.structs {
+        bodies.extend(st.methods.iter().map(|me| me.function.body.as_slice()));
+        st.fields.iter().filter_map(|f| f.init.as_ref()).for_each(|e| names_in(&as_body(e), &mut queue));
+    }
+    for i in &m.interfaces {
+        i.methods.iter().filter_map(|me| me.defaults.as_ref()).for_each(|e| names_in(&as_body(e), &mut queue));
+    }
+    for b in bodies {
+        names_in(b, &mut queue);
+        known &= executed(b, &mut by_name);
+    }
+    m.globals.iter().for_each(|g| names_in_global(g, &mut queue));
+    // A global whose value is made by a call (`CreateGroup()` ...): kept,
+    // used or not (what it makes, a handle's id, is the game's state).
+    queue.extend(blizzard.globals.iter().filter(|g| g.init.as_ref().is_some_and(|e| !crate::ir::called_in(e).is_empty())).map(|g| g.name.clone()));
+    let own: HashSet<&str> = m.functions.iter().map(|f| f.sig.name.as_str()).collect();
+    let functions: HashMap<&str, &IrFunction> = blizzard.functions.iter().filter(|f| !own.contains(f.sig.name.as_str())).map(|f| (f.sig.name.as_str(), f)).collect();
+    let globals: HashMap<&str, &crate::ir::Global> = blizzard.globals.iter().map(|g| (g.name.as_str(), g)).collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    queue.extend(by_name.drain());
+    while known && let Some(n) = queue.pop() {
+        if !seen.insert(n.clone()) {
+            continue;
+        }
+        if let Some(f) = functions.get(n.as_str()) {
+            names_in(&f.body, &mut queue);
+            known &= executed(&f.body, &mut by_name);
+            queue.extend(by_name.drain());
+        }
+        if let Some(g) = globals.get(n.as_str()) {
+            names_in_global(g, &mut queue);
+        }
+    }
+    if !known {
+        return blizzard.clone();
+    }
+    Module {
+        types: blizzard.types.clone(),
+        natives: blizzard.natives.clone(),
+        globals: blizzard.globals.iter().filter(|g| seen.contains(&g.name)).cloned().collect(),
+        functions: blizzard.functions.iter().filter(|f| seen.contains(&f.sig.name)).cloned().collect(),
+        ..Module::default()
+    }
+}
+
 fn program_with(m: &Module, common: &Module, blizzard: &Module, latin1_files: HashSet<String>) -> Result<Program, Vec<Error>> {
+    let blizzard = &blizzard_used(m, blizzard);
     let fail = |origin: &Origin, e: String| vec![Error { origin: origin.clone(), message: e }];
     let build = Origin::file("the build");
     let mut c = Compiler {
