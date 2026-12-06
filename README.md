@@ -1,13 +1,61 @@
 # wc3-build
 
-Builds a Warcraft III map's script. Every source goes into one model of
-the code (the IR, `ir`), and each output is made from it. The plan, and
-what's decided about it, is in the [`wc3-rs` README](../wc3-rs/README.md#building-a-map):
-the IR keeps what's object-oriented (libraries, structs, methods) for an
-output that has classes (AngelScript for UjAPI), and the map's data goes
-into it as code too.
+Builds a Warcraft III map's script. Every source (JASS, vJASS, Zinc,
+cJass, GUI triggers, the map's data) goes into one model of the code
+(the IR, `ir`), and each output is made from it: the game's JASS, Lua,
+UjAPI's AngelScript, jass-vm's bytecode. The plan and its decisions are in
+the [wc3-rs README](../wc3-rs/README.md#building-a-map); the IR keeps
+what's object-oriented (libraries, structs, methods) for an output that
+has classes. Used by the wc3-rs server's `build` (`wc3 build`) and
+wc3-mcp's `jass_build`.
 
-## What's there
+## At a glance
+
+- **Code (`src/`):**
+
+  | module | what |
+  |---|---|
+  | `ir` | the model: types, natives, globals, functions, statements, expressions; vJASS/Zinc items (libraries, scopes, structs, interfaces, modules, function interfaces, dynamic arrays); `Owner`, `Origin` |
+  | `preprocess` | JassHelper's preprocessor (`//! import`, `textmacro`, `novjass`, `inject`, `loaddata`, `external`) |
+  | `cjass`, `cjass_syntax`, `cjass_lib` (+ `cjass_lib/`) | cJass (AdicHelper's): preprocessor on `parser_rs::expand`, its syntax written as jass-vm/vJASS line by line, its standard library (AdicHelper's own files) |
+  | `from_jass`, `from_zinc` | sources into the IR |
+  | `lower`, `structs` | vJASS/Zinc features made plain (stage 4), structs as JassHelper does |
+  | `loaddata` | `//! loaddata` as JassHelper's `loadStructs` |
+  | `jass` | the game's JASS out (`jass_of`); `unshadow`, `split_big_arrays` |
+  | `lua`, `angelscript`, `bytecode` | other outputs |
+  | `inline`, `dead_code`, `string_hash`, `uglify` | `[build]` options |
+  | `map`, `placed`, `tables`, `objects`, `audio`, `resource` | the map's own part of its script (as World Editor writes it) |
+  | `whole` | a map's whole script (`whole::script`) |
+
+- **Build / test:** `cargo test` (each output read back by jass-rs: no
+  `strict` rule broken, no duplicate, clean names and types, calls only
+  up). Ignored tests with corpora: `tests/real.rs`, `tests/real_map.rs`,
+  `tests/manual.rs` (below).
+- **References:** the JassHelper manual (`../JassHelper-manual`: check it
+  before lowering a feature), JassHelper's sources (`../vjass`),
+  AdicHelper (`../AdicHelper`) for cJass.
+
+## Rules
+
+- **As JassHelper / AdicHelper do,** unless decided otherwise; the whole
+  JassHelper manual is read and built.
+- **As World Editor writes it** for the map's part: compared call by call
+  with real `war3map.j`s.
+- **Every piece of code knows where it's written** (`Origin`, macros'
+  lines mapped to their `runtextmacro`: `Module::map_lines`), so what's
+  said of the code is said of the lines written.
+- **What isn't lowered yet is refused,** each item with where it is
+  ("interface Shape isn't built into JASS yet").
+- **No folders in the build:** every file comes from the caller's lookup
+  (`Input::read`, `read_patched`); the server gives a project's.
+- **Structs as classes in AngelScript** (2026-11-25): an object is a
+  handle, `S@`.
+
+## Status
+
+What's left is in the wc3-rs README's Open tasks.
+
+## Reference: modules
 
 - **`ir`**: the model: types, natives, globals, functions, statements,
   expressions, and what vJASS and Zinc add as items of their own:
@@ -433,7 +481,7 @@ Shape isn't built into JASS yet").
   `Units\*.slk` and abilities' texts. `wc3-server`'s `build` gives it a
   project's.
 
-## Tests
+## Reference: tests and what they taught
 
 `cargo test`: each output is read back by `jass-rs` and must break no
 rule of the group `strict`, have no duplicate, and check clean for names and
