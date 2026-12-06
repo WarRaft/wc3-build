@@ -913,6 +913,54 @@ pub fn strict(sources: &[(&str, &[u8])]) -> Result<Program, String> {
     program_with(&script, &common, &second, latin1).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "))
 }
 
+/// A script's declarations only, for the game's compiler where ours runs
+/// the script (wc3-run): its types, natives, globals (no values: ours
+/// has them, the game only their names, a variable's event), and its
+/// functions with no bodies (a `return` of nothing's value where one
+/// returns: ours runs them, the game only their names and addresses).
+/// What the game parses then is a few lines a function, not the script.
+pub fn declarations(script: &[u8]) -> Result<String, String> {
+    use crate::from_jass::{Source, module_strict};
+    use std::fmt::Write;
+    let text = match std::str::from_utf8(script) {
+        Ok(t) => t.to_string(),
+        Err(_) => script.iter().map(|&c| c as char).collect(),
+    };
+    let m = module_strict(&[Source { name: "war3map.j", text: &text }]).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "))?;
+    let sig = |s: &crate::ir::Signature| {
+        let takes = if s.params.is_empty() { "nothing".to_string() } else { s.params.iter().map(|p| format!("{} {}", p.ty, p.name)).collect::<Vec<_>>().join(", ") };
+        format!("{} takes {takes} returns {}", s.name, s.returns.as_deref().unwrap_or("nothing"))
+    };
+    let mut out = String::new();
+    for t in &m.types {
+        writeln!(out, "type {} extends {}", t.name, t.extends).unwrap();
+    }
+    if !m.globals.is_empty() {
+        out.push_str("globals\n");
+        for g in &m.globals {
+            writeln!(out, "{}{} {}", g.ty, if g.array { " array" } else { "" }, g.name).unwrap();
+        }
+        out.push_str("endglobals\n");
+    }
+    for n in &m.natives {
+        writeln!(out, "{}native {}", if n.sig.constant { "constant " } else { "" }, sig(&n.sig)).unwrap();
+    }
+    for f in &m.functions {
+        writeln!(out, "function {}", sig(&f.sig)).unwrap();
+        if let Some(r) = &f.sig.returns {
+            let zero = match r.as_str() {
+                "integer" => "0",
+                "real" => "0.0",
+                "boolean" => "false",
+                _ => "null",
+            };
+            writeln!(out, "return {zero}").unwrap();
+        }
+        out.push_str("endfunction\n");
+    }
+    Ok(out)
+}
+
 /// The program's file in a map, beside `war3map.j`.
 pub const FILE: &str = "war3map.jvm";
 

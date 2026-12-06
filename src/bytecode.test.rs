@@ -659,3 +659,29 @@ endfunction
     }
 }
 
+
+/// A script's declarations: what the game needs of it where ours runs it.
+#[test]
+fn a_scripts_declarations() {
+    let script = r#"
+globals
+    constant integer K = 5
+    string array names
+    unit u = null
+endglobals
+function F takes integer a, unit b returns real
+    local integer i = a * 2
+    return i * 1.5
+endfunction
+function main takes nothing returns nothing
+    call F(1, null)
+endfunction
+function B takes nothing returns boolean
+    return true
+endfunction
+"#;
+    assert_eq!(
+        crate::bytecode::declarations(script.as_bytes()).unwrap(),
+        "globals\ninteger K\nstring array names\nunit u\nendglobals\nfunction F takes integer a, unit b returns real\nreturn 0.0\nendfunction\nfunction main takes nothing returns nothing\nendfunction\nfunction B takes nothing returns boolean\nreturn false\nendfunction\n"
+    );
+}
