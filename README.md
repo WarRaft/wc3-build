@@ -53,7 +53,7 @@ wc3-mcp's `jass_build`.
 
 ## Status
 
-What's left is in the wc3-rs README's Open tasks.
+What's left is in the wc3-rs README's Status.
 
 ## Reference: modules
 
@@ -547,7 +547,7 @@ injected `main` the map's, World Editor's replaced, the other `main`s
 `InitCustomTriggers`), `//! loaddata` (an SLK made `wcb__loaddata_<n>`,
 run after vJASS's initialization), `//! external` (run by the caller).
 The whole of JassHelper's manual is read and built. What's left is in
-`wc3-rs`'s README, Open tasks.
+`wc3-rs`'s README, Status.
 
 `tests/real.rs` (ignored) builds real scripts: `JASS_GAME` (folders with
 the game's `common.j` and `Blizzard.j`) and `JASS_FILES` (each built
