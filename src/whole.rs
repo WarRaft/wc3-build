@@ -95,6 +95,50 @@ pub struct Script {
 
 /// The map's whole script, or why it can't be made.
 pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
+    let (start, code, end) = parts(input)?;
+    let externals = code.externals.clone();
+    let mut whole = start;
+    whole.append(code);
+    whole.append(end);
+    let read = input.read;
+    let text = |name: &str| read(name).map(|b| String::from_utf8_lossy(&b).into_owned());
+    // The game's natives and functions, for hooks of them.
+    let (common_j, blizzard_j) = (text("Scripts\\common.j").unwrap_or_default(), text("Scripts\\Blizzard.j").unwrap_or_default());
+    let game: Vec<crate::ir::Signature> = [&common_j, &blizzard_j].iter().flat_map(|t| crate::from_jass::signatures(t)).collect();
+    let jvm = input.script == crate::jass::Script::Jvm;
+    let (program, program_problems) = match (input.program || jvm).then(|| crate::bytecode::of(&whole, &game, &common_j, &blizzard_j)) {
+        Some(Ok(p)) => (Some(p), Vec::new()),
+        Some(Err(e)) => (None, e),
+        None => (None, Vec::new()),
+    };
+    // AngelScript's: common.j's names in Jass::, what's used of Blizzard.j.
+    let scripts = input.script == crate::jass::Script::AngelScript;
+    let (common_j, blizzard_j) = if scripts { (common_j, blizzard_j) } else { Default::default() };
+    let built = crate::jass::build_with(&whole, &crate::jass::Options { uglify: input.uglify, inline: input.inline, dead_code: input.dead_code, string_hash: input.string_hash, game, script: input.script, common_j, blizzard_j })?;
+    // The program alone in the map: the game's script its declarations.
+    let (program, program_problems) = match program {
+        Some(p) if jvm => match crate::bytecode::with_script(&p, built.script.as_bytes()) {
+            Ok(p) => (Some(p), program_problems),
+            Err(e) => (None, vec![Error { origin: Origin::file("the build"), message: e }]),
+        },
+        other => (other, program_problems),
+    };
+    Ok(Script { text: built.script, notes: built.notes, problems: built.problems, externals, program, program_problems })
+}
+
+/// What the build makes of the map's files alone, around the code
+/// ([`crate::map::start`] and [`crate::map::end`]): `config`, `main`'s two
+/// parts, `InitCustomTeams` ... as their functions, in that order. A
+/// function of the code of one of these names would be a second (but
+/// `main` and `config`, whose parts merge).
+pub fn map_part(input: &Input) -> Result<Module, Vec<Error>> {
+    let (mut start, _, end) = parts(input)?;
+    start.append(end);
+    Ok(start)
+}
+
+/// The map's part before the code, the code, the map's part after it.
+fn parts(input: &Input) -> Result<(Module, Module, Module), Vec<Error>> {
     let read = input.read;
     let error = |file: &str, message: String| vec![Error { origin: Origin::file(file), message }];
     let text = |name: &str| read(name).map(|b| String::from_utf8_lossy(&b).into_owned());
@@ -138,7 +182,6 @@ pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
         .collect();
     let env: Vec<&jass_rs::names::Declarations> = game_declared.iter().collect();
     let code = crate::from_jass::module_with_env(&sources, input.import, &env)?;
-    let externals = code.externals.clone();
     let used: HashSet<String> = crate::map::used_names(&code);
     // The sound's file as the game finds it (`.flac` before `.wav`).
     let duration = |f: &str| crate::resource::find(f, crate::resource::Kind::Sound, |n| read(n)).and_then(|(_, b)| crate::audio::duration_ms(&b));
@@ -156,31 +199,7 @@ pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
         objects: &objects,
         used: &used,
     };
-    let mut whole: Module = crate::map::start(&map, &game)?;
-    whole.append(code);
-    whole.append(crate::map::end(&map));
-    // The game's natives and functions, for hooks of them.
-    let (common_j, blizzard_j) = (text("Scripts\\common.j").unwrap_or_default(), text("Scripts\\Blizzard.j").unwrap_or_default());
-    let game: Vec<crate::ir::Signature> = [&common_j, &blizzard_j].iter().flat_map(|t| crate::from_jass::signatures(t)).collect();
-    let jvm = input.script == crate::jass::Script::Jvm;
-    let (program, program_problems) = match (input.program || jvm).then(|| crate::bytecode::of(&whole, &game, &common_j, &blizzard_j)) {
-        Some(Ok(p)) => (Some(p), Vec::new()),
-        Some(Err(e)) => (None, e),
-        None => (None, Vec::new()),
-    };
-    // AngelScript's: common.j's names in Jass::, what's used of Blizzard.j.
-    let scripts = input.script == crate::jass::Script::AngelScript;
-    let (common_j, blizzard_j) = if scripts { (common_j, blizzard_j) } else { Default::default() };
-    let built = crate::jass::build_with(&whole, &crate::jass::Options { uglify: input.uglify, inline: input.inline, dead_code: input.dead_code, string_hash: input.string_hash, game, script: input.script, common_j, blizzard_j })?;
-    // The program alone in the map: the game's script its declarations.
-    let (program, program_problems) = match program {
-        Some(p) if jvm => match crate::bytecode::with_script(&p, built.script.as_bytes()) {
-            Ok(p) => (Some(p), program_problems),
-            Err(e) => (None, vec![Error { origin: Origin::file("the build"), message: e }]),
-        },
-        other => (other, program_problems),
-    };
-    Ok(Script { text: built.script, notes: built.notes, problems: built.problems, externals, program, program_problems })
+    Ok((crate::map::start(&map, &game)?, code, crate::map::end(&map)))
 }
 
 #[cfg(test)]
