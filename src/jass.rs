@@ -72,26 +72,40 @@ pub enum Script {
     Lua,
     /// UjAPI's AngelScript (`war3map.as`, [`crate::angelscript`]).
     AngelScript,
+    /// wc3-run's VM's program alone (`war3map.jvm`, [`crate::bytecode`]):
+    /// no `war3map.j`; the JASS made as for [`Script::Jass`] gives the
+    /// program the declarations the game is given in its place
+    /// (`jass_vm`'s `Program::script`).
+    Jvm,
 }
 
 impl Script {
-    /// By its name in `wc3.bni`: `jass`, `lua`, `as`.
+    /// By its name in `wc3.bni`, the extension of what's in the map's
+    /// root: `j`, `lua`, `as`, `jvm`.
     pub fn from_name(name: &str) -> Option<Script> {
         match name {
-            "jass" => Some(Script::Jass),
+            "j" => Some(Script::Jass),
             "lua" => Some(Script::Lua),
             "as" => Some(Script::AngelScript),
+            "jvm" => Some(Script::Jvm),
             _ => None,
         }
     }
 
-    /// Its script's extension: `j`, `lua`, `as`.
+    /// Its file's extension (`war3map.<it>`), its name in `wc3.bni` too.
     pub fn extension(self) -> &'static str {
         match self {
             Script::Jass => "j",
             Script::Lua => "lua",
             Script::AngelScript => "as",
+            Script::Jvm => "jvm",
         }
+    }
+
+    /// Whether JASS is made of the code: the game's script, or the one a
+    /// program's declarations are taken from.
+    pub fn jass(self) -> bool {
+        matches!(self, Script::Jass | Script::Jvm)
     }
 }
 
@@ -135,7 +149,7 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
     } else {
         merge_entries(&mut m);
         // The game's JASS: a name hidden only where the game allows it.
-        if options.script == Script::Jass {
+        if options.script.jass() {
             unshadow(&mut m, &options.game);
         }
         let deferred = order_globals(&mut m, &mut errors);
@@ -169,7 +183,7 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
         notes.push(format!("dead_code: {f} function(s) and {g} global(s) nothing uses left out"));
     }
     // The game's arrays have 8191 places; Lua's and AngelScript's none.
-    if options.script == Script::Jass {
+    if options.script.jass() {
         let mut errors = Vec::new();
         split_big_arrays(&mut m, &mut errors);
         if !errors.is_empty() {
@@ -180,7 +194,7 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
         notes.extend(crate::uglify::uglify(&mut m).kept);
     }
     let script = match options.script {
-        Script::Jass => print(&m),
+        Script::Jass | Script::Jvm => print(&m),
         Script::Lua => crate::lua::print(&m, &options.game),
         Script::AngelScript => {
             let (common, _) = angelscript.as_ref().expect("read above");

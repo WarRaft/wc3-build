@@ -913,6 +913,16 @@ pub fn strict(sources: &[(&str, &[u8])]) -> Result<Program, String> {
     program_with(&script, &common, &second, latin1).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "))
 }
 
+/// `program` (written) with the game's script it carries
+/// (`Program::script`) the declarations of `script` (the JASS made of the
+/// same code): what the game is given as a map's `war3map.j` when it has
+/// none (`[build] script=jvm`).
+pub fn with_script(program: &[u8], script: &[u8]) -> Result<Vec<u8>, String> {
+    let mut p = jass_vm::vm::Program::read(program)?;
+    p.script = declarations(script)?.into_bytes();
+    Ok(p.write())
+}
+
 /// A script's declarations only, for the game's compiler where ours runs
 /// the script (wc3-run): its types, natives, globals (no values: ours
 /// has them, the game only their names, a variable's event), and its
