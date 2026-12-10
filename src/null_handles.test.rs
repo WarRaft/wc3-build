@@ -55,3 +55,12 @@ fn other_scripts_untouched() {
     let text = "function F takes nothing returns nothing\n    local unit v = CreateUnit(Player(0), 'hfoo', 0, 0, 0)\nendfunction\nfunction main takes nothing returns nothing\nendfunction\n";
     assert!(!built(text, Script::Lua).contains("v = nil"));
 }
+
+#[test]
+fn common_ais_natives_declared_when_called() {
+    let m = module(&[Source { name: "t.j", text: "function F takes unit u returns boolean\n    return UnitAlive(u)\nendfunction\nfunction main takes nothing returns nothing\nendfunction\n" }]).unwrap_or_else(|e| panic!("{e:?}"));
+    let ai = crate::from_jass::native_signatures("native UnitAlive takes unit id returns boolean\nnative GetUnitGoldCost takes integer unitid returns integer\n");
+    let out = build_with(&m, &Options { ai_natives: ai, ..Default::default() }).unwrap_or_else(|e| panic!("{e:?}")).script;
+    assert!(out.contains("endglobals\nnative UnitAlive takes unit id returns boolean\n"), "{out}");
+    assert!(!out.contains("GetUnitGoldCost"), "{out}");
+}

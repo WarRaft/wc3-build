@@ -170,6 +170,18 @@ pub fn types(text: &str) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
+/// The natives `text` declares (`common.ai`'s), not its functions.
+pub fn native_signatures(text: &str) -> Vec<Signature> {
+    let Ok(p) = jass_rs::parse(text) else { return Vec::new() };
+    p.items
+        .iter()
+        .filter_map(|i| match i {
+            j::TopLevel::Native(s) => Some(signature(s)),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn signatures(text: &str) -> Vec<Signature> {
     let Ok(p) = jass_rs::parse(text) else { return Vec::new() };
     p.items

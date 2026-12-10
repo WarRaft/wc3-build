@@ -64,6 +64,10 @@ pub struct Options {
     /// which go back to `handle`, their locals nulled in the game's JASS
     /// ([`crate::null_handles`]).
     pub game_types: std::collections::HashMap<String, String>,
+    /// `common.ai`'s natives (`UnitAlive` ...): the code uses them as the
+    /// game's; the game's JASS made declares those it calls (the game
+    /// loads `common.ai` only for AI scripts).
+    pub ai_natives: Vec<Signature>,
 }
 
 /// The language a build writes the script in (`[build] script=`).
@@ -194,6 +198,13 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
             return Err(errors);
         }
     }
+    // common.ai's natives the script calls, declared (not its own).
+    if options.script.jass() {
+        let n = declare_ai_natives(&mut m, &options.ai_natives, &options.game);
+        if n > 0 {
+            notes.push(format!("ai_natives: {n} of common.ai's natives declared"));
+        }
+    }
     // The game's VM keeps a handle a local is left holding: nulled.
     if options.script == Script::Jass {
         let n = crate::null_handles::null_handles(&mut m, &options.game_types);
@@ -213,6 +224,32 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
         }
     };
     Ok(Built { script, notes, problems })
+}
+
+/// `ai`'s natives `m` calls that neither it nor `game` declares, given to
+/// `m` as its natives (in the order `ai` has them). How many.
+pub(crate) fn declare_ai_natives(m: &mut Module, ai: &[Signature], game: &[Signature]) -> usize {
+    if ai.is_empty() {
+        return 0;
+    }
+    let mut called: HashSet<String> = HashSet::new();
+    for f in &m.functions {
+        called.extend(crate::ir::called(&f.body));
+    }
+    for g in &m.globals {
+        if let Some(e) = &g.init {
+            called.extend(crate::ir::called_in(e));
+        }
+    }
+    let declared: HashSet<&str> = m.natives.iter().map(|n| n.sig.name.as_str()).chain(m.functions.iter().map(|f| f.sig.name.as_str())).chain(game.iter().map(|s| s.name.as_str())).collect();
+    let add: Vec<Native> = ai
+        .iter()
+        .filter(|s| called.contains(&s.name) && !declared.contains(s.name.as_str()))
+        .map(|s| Native { sig: s.clone(), origin: Origin { file: "Scripts\\common.ai".into(), line: 0 } })
+        .collect();
+    let n = add.len();
+    m.natives.extend(add);
+    n
 }
 
 /// A module lowered with its classes kept (AngelScript's, jass-vm's) made

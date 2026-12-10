@@ -469,6 +469,12 @@ Shape isn't built into JASS yet").
     reachable from `main`, `config`, `ExecuteFunc("name")` or a class's
     methods uses left out (every function kept when an `ExecuteFunc`'s
     name is told only as the game runs).
+  - **`ai_natives`** (always, JASS): `common.ai`'s natives the script
+    calls (`Options::ai_natives`; `UnitAlive` ...) and neither it nor the
+    game's `common.j`/`Blizzard.j` declares, declared as its natives
+    (before its first function): the code uses them as the game's.
+    `whole::script` declares them in the whole module first (jass-vm's
+    program sees them too).
   - **`null_handles`** (always, `script=jass` only): the game's VM keeps
     a handle a local is left holding (it lets go of parameters' only), so
     each local of a type going back to `handle` (`Options::game_types`,
