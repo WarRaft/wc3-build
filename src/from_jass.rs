@@ -157,6 +157,19 @@ fn one_file(m: &mut Module, f: &Source, dialect: jass_rs::Dialect, errors: &mut 
 /// game's data gives values: what it is, or why it doesn't read.
 /// The natives and functions `text` (a script of the game's: `common.j`,
 /// `Blizzard.j`) declares; none when it doesn't read.
+/// The types `text` declares (`type unit extends widget`): name → what it
+/// extends.
+pub fn types(text: &str) -> std::collections::HashMap<String, String> {
+    let Ok(p) = jass_rs::parse(text) else { return Default::default() };
+    p.items
+        .iter()
+        .filter_map(|i| match i {
+            j::TopLevel::TypeDef { name, extends, .. } => Some((name.clone(), extends.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn signatures(text: &str) -> Vec<Signature> {
     let Ok(p) = jass_rs::parse(text) else { return Vec::new() };
     p.items

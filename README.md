@@ -469,6 +469,16 @@ Shape isn't built into JASS yet").
     reachable from `main`, `config`, `ExecuteFunc("name")` or a class's
     methods uses left out (every function kept when an `ExecuteFunc`'s
     name is told only as the game runs).
+  - **`null_handles`** (always, `script=jass` only): the game's VM keeps
+    a handle a local is left holding (it lets go of parameters' only), so
+    each local of a type going back to `handle` (`Options::game_types`,
+    `common.j`'s and UjAPI's types, and the code's own `type`) that is
+    ever given what isn't null gets `set x = null` before every `return`
+    and at its function's end (not where the code's own null is right
+    before). A `return` reading such a local goes through a global of
+    the return type (`wc3__ret_group`): set, nulls, returned. Local
+    arrays aren't nulled. jass-vm's program, Lua and AngelScript get
+    none (their VMs let go of everything). Last Guards: 477 functions.
 - **`whole`**: a map's whole script (`whole::script`): the map's part
   made of its files, the code between its start and its end (the
   triggers' JASS, the map's custom script, the project's code, each with

@@ -105,6 +105,7 @@ pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
     // The game's natives and functions, for hooks of them.
     let (common_j, blizzard_j) = (text("Scripts\\common.j").unwrap_or_default(), text("Scripts\\Blizzard.j").unwrap_or_default());
     let game: Vec<crate::ir::Signature> = [&common_j, &blizzard_j].iter().flat_map(|t| crate::from_jass::signatures(t)).collect();
+    let game_types = crate::from_jass::types(&common_j);
     let jvm = input.script == crate::jass::Script::Jvm;
     let (program, program_problems) = match (input.program || jvm).then(|| crate::bytecode::of(&whole, &game, &common_j, &blizzard_j)) {
         Some(Ok(p)) => (Some(p), Vec::new()),
@@ -114,7 +115,7 @@ pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
     // AngelScript's: common.j's names in Jass::, what's used of Blizzard.j.
     let scripts = input.script == crate::jass::Script::AngelScript;
     let (common_j, blizzard_j) = if scripts { (common_j, blizzard_j) } else { Default::default() };
-    let built = crate::jass::build_with(&whole, &crate::jass::Options { uglify: input.uglify, inline: input.inline, dead_code: input.dead_code, string_hash: input.string_hash, game, script: input.script, common_j, blizzard_j })?;
+    let built = crate::jass::build_with(&whole, &crate::jass::Options { uglify: input.uglify, inline: input.inline, dead_code: input.dead_code, string_hash: input.string_hash, game, script: input.script, common_j, blizzard_j, game_types })?;
     // The program alone in the map: the game's script its declarations.
     let (program, program_problems) = match program {
         Some(p) if jvm => match crate::bytecode::with_script(&p, built.script.as_bytes()) {

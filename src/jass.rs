@@ -60,6 +60,10 @@ pub struct Options {
     /// what the code uses of `Blizzard.j` is written with it.
     pub common_j: String,
     pub blizzard_j: String,
+    /// The game's types (`common.j`'s, UjAPI's: name → what it extends):
+    /// which go back to `handle`, their locals nulled in the game's JASS
+    /// ([`crate::null_handles`]).
+    pub game_types: std::collections::HashMap<String, String>,
 }
 
 /// The language a build writes the script in (`[build] script=`).
@@ -188,6 +192,13 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
         split_big_arrays(&mut m, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
+        }
+    }
+    // The game's VM keeps a handle a local is left holding: nulled.
+    if options.script == Script::Jass {
+        let n = crate::null_handles::null_handles(&mut m, &options.game_types);
+        if n > 0 {
+            notes.push(format!("null_handles: {n} function(s) given nulls of their handles' locals"));
         }
     }
     if options.uglify {

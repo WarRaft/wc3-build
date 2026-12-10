@@ -15,6 +15,7 @@ pub mod map;
 pub mod objects;
 pub mod dead_code;
 pub mod inline;
+pub mod null_handles;
 pub mod string_hash;
 pub mod placed;
 pub mod resource;
