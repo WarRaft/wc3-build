@@ -147,6 +147,8 @@ impl Compiler {
             arrays: Vec::new(),
             code: Vec::new(),
             lines: Vec::new(),
+            file: String::new(),
+            names: Vec::new(),
         });
         self.callees.insert(name.to_string(), (Callee::Function(i), sig));
         Ok(i)
@@ -172,7 +174,7 @@ impl Compiler {
     /// A body compiled put in function `f`.
     fn install(&mut self, f: u32, b: Made) {
         let func = &mut self.program.functions[f as usize];
-        (func.regs, func.vars, func.arrays, func.code, func.lines) = (b.regs, b.vars, b.arrays, b.code, b.lines);
+        (func.regs, func.vars, func.arrays, func.code, func.lines, func.names) = (b.regs, b.vars, b.arrays, b.code, b.lines, b.names);
     }
 }
 
@@ -184,6 +186,8 @@ struct Made {
     arrays: Vec<Ty>,
     code: Vec<Op>,
     lines: Vec<u32>,
+    /// Its variables' names (a debugger's).
+    names: Vec<String>,
 }
 
 /// Each `local` of `body` in order (its branches' and loops' too; a
@@ -260,7 +264,7 @@ impl<'a> Body<'a> {
             return Err("too many registers (over 65534 values in one function)".into());
         }
         let arrays = self.arrays.iter().map(|a| self.c.ty(&a.1)).collect::<R<_>>()?;
-        Ok(Made { vars: self.vars.len() as u16, regs: self.regs, arrays, code: self.code, lines: self.lines })
+        Ok(Made { vars: self.vars.len() as u16, names: self.vars.iter().map(|v| v.0.clone()).collect(), regs: self.regs, arrays, code: self.code, lines: self.lines })
     }
 
     fn emit(&mut self, op: Op) -> usize {
@@ -855,6 +859,22 @@ pub fn of(m: &Module, game: &[crate::ir::Signature], common_j: &str, blizzard_j:
     Ok(compiled(m, game, &common, &blizzard)?.write())
 }
 
+/// A written program with its functions' files under `root` named from
+/// it (`src/a.j`, `/` between): what a map carries names no folder of
+/// the machine it was built on (a debugger finds them in the project).
+pub fn files_from(program: &[u8], root: &str) -> Result<Vec<u8>, String> {
+    let mut p = Program::read(program)?;
+    let root = root.replace('\\', "/");
+    let root = root.trim_end_matches('/');
+    for f in &mut p.functions {
+        let file = f.file.replace('\\', "/");
+        if let Some(rest) = file.strip_prefix(root).and_then(|r| r.strip_prefix('/')) {
+            f.file = rest.to_string();
+        }
+    }
+    Ok(p.write())
+}
+
 /// [`of`]'s program, of the game's `common` and `blizzard` read.
 pub fn compiled(m: &Module, game: &[crate::ir::Signature], common: &Module, blizzard: &Module) -> Result<Program, Vec<Error>> {
     let mut m = crate::lower::lower_for(m, game, true)?;
@@ -1333,6 +1353,7 @@ fn program_with(m: &Module, common: &Module, blizzard: &Module, latin1_files: Ha
         let origin = Origin { file: f.origin.file.clone(), line: b.line as usize };
         let made = done.and_then(|_| b.finish()).map_err(|e| fail(&origin, format!("{}: {e}", f.sig.name)))?;
         c.install(i, made);
+        c.program.functions[i as usize].file = f.origin.file.clone();
     }
     Ok(c.program)
 }
