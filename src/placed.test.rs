@@ -74,6 +74,7 @@ fn what_is_placed() {
         units: Some(&units),
         objects: &objects,
         used: &used,
+        terrain: None,
     };
     let out = crate::jass::build(&start(&map, &GameData::default()).unwrap()).unwrap();
     for part in [

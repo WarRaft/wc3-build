@@ -169,6 +169,7 @@ fn made_of(dir: PathBuf) -> (Module, Module, Map<'static>, GameData) {
         units,
         objects,
         used,
+        terrain: file("war3map.w3e").map(|b| &*Box::leak(Box::new(w3e_rs::parse(&b).unwrap()))),
     };
     let ours = wc3_build::map::start(&map, &game).unwrap_or_else(|e| panic!("{e:?}"));
     (ours, theirs, map, game)

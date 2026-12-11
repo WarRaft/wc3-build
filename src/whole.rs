@@ -173,6 +173,7 @@ fn parts(input: &Input) -> Result<(Module, Module, Module), Vec<Error>> {
     let cameras = read("war3map.w3c").map(|b| w3c_rs::parse(&b, w3c_rs::Layout::from_w3i_version(info.version)).map_err(|e| error("war3map.w3c", format!("{e}")))).transpose()?;
     let sounds = read("war3map.w3s").map(|b| w3s_rs::parse(&b).map_err(|e| error("war3map.w3s", format!("{e}")))).transpose()?;
     let doodads = read("war3map.doo").map(|b| doo_rs::parse_doodads_any(&b).map_err(|e| error("war3map.doo", format!("{e}")))).transpose()?;
+    let terrain = read("war3map.w3e").and_then(|b| w3e_rs::parse(&b).ok());
     let units = read("war3mapUnits.doo").map(|b| doo_rs::parse_units_any(&b).map_err(|e| error("war3mapUnits.doo", format!("{e}")))).transpose()?;
 
     // The code first: what it uses names the placed things it needs.
@@ -203,6 +204,7 @@ fn parts(input: &Input) -> Result<(Module, Module, Module), Vec<Error>> {
         units: units.as_ref(),
         objects: &objects,
         used: &used,
+        terrain: terrain.as_ref(),
     };
     Ok((crate::map::start(&map, &game)?, code, crate::map::end(&map)))
 }

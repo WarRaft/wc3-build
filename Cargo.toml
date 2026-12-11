@@ -20,6 +20,8 @@ w3s-rs = { path = "../w3s-rs" }
 slk-rs = { path = "../slk-rs" }
 wtg-rs = { path = "../wtg-rs" }
 doo-rs = { path = "../doo-rs" }
+# The ground's height (a region's sound on it, World Editor 6052's).
+w3e-rs = { path = "../w3e-rs" }
 w3abdhqtu-rs = { path = "../w3abdhqtu-rs" }
 # The VM wc3-run runs a map's code in: its bytecode (`bytecode`).
 jass-vm = { path = "../jass-vm" }

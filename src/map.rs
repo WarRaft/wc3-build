@@ -155,6 +155,8 @@ pub struct Map<'a> {
     /// The names the rest of the code uses ([`used_names`]): a placed
     /// thing is named (`gg_unit_hfoo_0012`) only when it's one.
     pub used: &'a std::collections::HashSet<String>,
+    /// The ground (`war3map.w3e`): a region's sound's height on it.
+    pub terrain: Option<&'a w3e_rs::Terrain>,
 }
 
 /// The names World Editor's script declares for what the map's files
@@ -298,7 +300,7 @@ pub fn start(map: &Map, game: &GameData) -> Result<Module, Vec<Error>> {
         parts.push("InitSounds");
     }
     if let Some(r) = map.regions.filter(|r| !r.regions.is_empty()) {
-        let (f, globals) = regions(r);
+        let (f, globals) = regions(r, info.editor_version, map.terrain);
         m.functions.push(f);
         m.globals.extend(globals);
         parts.push("CreateRegions");
@@ -591,7 +593,7 @@ fn init_globals(vars: &[wtg_rs::jass::MapVariable]) -> Result<(Function, Vec<Glo
 }
 
 /// The regions (`gg_rct_<name>`), each with its weather and its sound.
-fn regions(r: &w3r_rs::Regions) -> (Function, Vec<Global>) {
+fn regions(r: &w3r_rs::Regions, editor: u32, terrain: Option<&w3e_rs::Terrain>) -> (Function, Vec<Global>) {
     let mut b = Vec::new();
     let mut globals = Vec::new();
     if r.regions.iter().any(|g| g.weather != w3i_rs::Rawcode::NONE) {
@@ -611,8 +613,17 @@ fn regions(r: &w3r_rs::Regions) -> (Function, Vec<Global>) {
         }
         if !g.sound.is_empty() {
             let (w, h) = (g.right - g.left, g.top - g.bottom);
-            // At its center; World Editor's height is half its width.
-            b.push(Stmt::call("SetSoundPosition", vec![Expr::var(g.sound.clone()), coord(g.left + w / 2.0), coord(g.bottom + h / 2.0), coord(w / 2.0)]));
+            // At its center; its height: World Editor's up to 6030 (every
+            // Blizzard map) half its width, 6052's the ground's there
+            // (Edemium's, 118.0 and 118.1 on ground 472 over zero). Which
+            // editor between them changed it not known: after 6030 taken
+            // as 6052's.
+            let (cx, cy) = (g.left + w / 2.0, g.bottom + h / 2.0);
+            let z = match terrain.filter(|_| editor > 6030).and_then(|t| t.ground_z(cx, cy)) {
+                Some(z) => z,
+                None => w / 2.0,
+            };
+            b.push(Stmt::call("SetSoundPosition", vec![Expr::var(g.sound.clone()), coord(cx), coord(cy), coord(z)]));
             b.push(Stmt::call("RegisterStackedSound", vec![Expr::var(g.sound.clone()), Expr::bool(true), coord(w), coord(h)]));
         }
     }
