@@ -61,6 +61,7 @@ fn common_ais_natives_declared_when_called() {
     let m = module(&[Source { name: "t.j", text: "function F takes unit u returns boolean\n    return UnitAlive(u)\nendfunction\nfunction main takes nothing returns nothing\nendfunction\n" }]).unwrap_or_else(|e| panic!("{e:?}"));
     let ai = crate::from_jass::native_signatures("native UnitAlive takes unit id returns boolean\nnative GetUnitGoldCost takes integer unitid returns integer\n");
     let out = build_with(&m, &Options { ai_natives: ai, ..Default::default() }).unwrap_or_else(|e| panic!("{e:?}")).script;
-    assert!(out.contains("endglobals\nnative UnitAlive takes unit id returns boolean\n"), "{out}");
+    // Before the globals (a constant's value may be a native's).
+    assert!(out.find("native UnitAlive takes unit id returns boolean\n").is_some_and(|n| n < out.find("globals\n").unwrap()), "{out}");
     assert!(!out.contains("GetUnitGoldCost"), "{out}");
 }

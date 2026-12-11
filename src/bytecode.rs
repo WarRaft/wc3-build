@@ -971,15 +971,15 @@ pub fn declarations_kept(script: &[u8], keep: &dyn Fn(&str) -> bool) -> Result<S
     for t in &m.types {
         writeln!(out, "type {} extends {}", t.name, t.extends).unwrap();
     }
+    for n in &m.natives {
+        writeln!(out, "{}native {}", if n.sig.constant { "constant " } else { "" }, sig(&n.sig)).unwrap();
+    }
     if !m.globals.is_empty() {
         out.push_str("globals\n");
         for g in m.globals.iter().filter(|g| keep(&g.name)) {
             writeln!(out, "{}{} {}", g.ty, if g.array { " array" } else { "" }, g.name).unwrap();
         }
         out.push_str("endglobals\n");
-    }
-    for n in &m.natives {
-        writeln!(out, "{}native {}", if n.sig.constant { "constant " } else { "" }, sig(&n.sig)).unwrap();
     }
     for f in m.functions.iter().filter(|f| keep(&f.sig.name)) {
         writeln!(out, "function {}", sig(&f.sig)).unwrap();

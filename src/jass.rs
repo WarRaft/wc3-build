@@ -1078,6 +1078,12 @@ fn print(m: &Module) -> String {
     if !m.types.is_empty() {
         out.push('\n');
     }
+    // Natives before the globals, as in common.j: a constant's value may
+    // be a native's (`ConvertOriginFrameType(0)`).
+    for n in &m.natives {
+        let constant = if n.sig.constant { "constant " } else { "" };
+        let _ = writeln!(out, "{constant}native {}", signature(&n.sig));
+    }
     out += "globals\n";
     for g in &m.globals {
         let constant = if g.constant { "constant " } else { "" };
@@ -1089,10 +1095,6 @@ fn print(m: &Module) -> String {
         out.push('\n');
     }
     out += "endglobals\n";
-    for n in &m.natives {
-        let constant = if n.sig.constant { "constant " } else { "" };
-        let _ = writeln!(out, "{constant}native {}", signature(&n.sig));
-    }
     for f in &m.functions {
         out.push('\n');
         let constant = if f.sig.constant { "constant " } else { "" };
