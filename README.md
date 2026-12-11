@@ -210,9 +210,9 @@ Shape isn't built into JASS yet").
   game's VM), all of it when an `ExecuteFunc`'s name is known only as
   the game runs (Last Guards: 1657 of 2404 functions, the program
   1.86 MB, not 2.06). And a map's vJASS and Zinc
-  (`whole::Input::program`, a map's `[jass] vm=1`): the program wc3-run's VM runs (the file
-  `war3map.jvm` beside `war3map.j`, which the game still compiles: its
-  `main` and `config`). The code is lowered with its classes kept, as for
+  (`whole::Input::program`, `[build] script=jvm`): the program wc3-run's VM runs (the file
+  `war3map.jvm`, with the declarations of the JASS made of the same code,
+  which wc3-run gives the game as `war3map.j`). The code is lowered with its classes kept, as for
   AngelScript, and compiled with the game's `common.j` and all of
   `Blizzard.j` before it. Structs and interfaces are the VM's classes:
   objects of their own, each class's methods a table (a child's over its
