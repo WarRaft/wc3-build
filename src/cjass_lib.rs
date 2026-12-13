@@ -1,4 +1,4 @@
-//! cJass's standard library (`CJASS.md`, the manual, section 6): the files
+//! cJass's standard library (AdicHelper's `cJass Manual.html`, section 6): the files
 //! `include "cj_types.j"` and the like find when the project has no file
 //! of that name (its own comes first). They are AdicHelper's own
 //! (`cjass_lib/`, as AdicHelper ships them in its `lib`), run by the

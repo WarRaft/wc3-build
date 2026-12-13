@@ -1,4 +1,4 @@
-//! cJass's preprocessor (AdicHelper's; `CJASS.md`, the manual, sections 3
+//! cJass's preprocessor (AdicHelper's; its `cJass Manual.html`, sections 3
 //! to 5), on the one engine of macros and includes (`parser_rs::expand`):
 //! every piece of the text made knows where it's written and the
 //! expansion that made it, for the editor and the build alike.
