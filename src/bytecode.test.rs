@@ -120,6 +120,52 @@ fn printed(text: &str) -> Vec<String> {
     host.printed
 }
 
+/// A child's own `create`, allocating by its parent's: a child, its
+/// parent's `create` run on it.
+#[test]
+fn a_childs_create_allocates_by_its_parents() {
+    let out = printed(
+        r#"
+struct Icon
+    real size = 2.0
+    string name
+    static method create takes string name, real size returns thistype
+        local thistype this = thistype.allocate()
+        set .name = name
+        set .size = size
+        return this
+    endmethod
+    stub method title takes nothing returns string
+        return "icon"
+    endmethod
+endstruct
+struct Titled extends Icon
+    string text = "t"
+    static method create takes string name returns thistype
+        local thistype this = thistype.allocate(name, 3)
+        set .text = .text + name
+        return this
+    endmethod
+    method title takes nothing returns string
+        return .text + " " + R2S(.size)
+    endmethod
+endstruct
+struct Last extends Titled
+    static method create takes nothing returns thistype
+        return thistype.allocate("z")
+    endmethod
+endstruct
+function main takes nothing returns nothing
+    local Icon a = Icon.create("a", 1)
+    local Icon b = Titled.create("b")
+    local Icon c = Last.create()
+    call Print(a.title() + " " + b.title() + " " + c.title() + " " + c.name)
+endfunction
+"#,
+    );
+    assert_eq!(out, ["icon tb 3.0 tz 3.0 z"]);
+}
+
 #[test]
 fn structs_are_objects() {
     let out = printed(

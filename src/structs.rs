@@ -2363,8 +2363,8 @@ impl Cx<'_> {
                 // class is fixed when it's made, and that makes a parent.
                 // AngelScript: `s__S__allocate`, the parent's `create` made to
                 // make an S (`via_create`), cast to S.
-                "allocate" | "create" if self.is_class(&info.name) && !info.methods.contains_key("create") && self.types.chain(&info.name).into_iter().skip(1).any(|i| i.methods.get("create").is_some_and(|x| x.is_static && !x.abstract_)) => {
-                    let want: Option<Vec<String>> = self.types.method(&info.name, "create").map(|(_, x)| x.params.iter().map(|p| p.ty.clone()).collect());
+                "allocate" | "create" if self.is_class(&info.name) && (name == "allocate" || !info.methods.contains_key("create")) && self.types.chain(&info.name).into_iter().skip(1).any(|i| i.methods.get("create").is_some_and(|x| x.is_static && !x.abstract_)) => {
+                    let want: Option<Vec<String>> = self.types.chain(&info.name).into_iter().skip(1).find_map(|i| i.methods.get("create")).map(|x| x.params.iter().map(|p| p.ty.clone()).collect());
                     let args = self.coerce_args(args, &have, want.as_ref());
                     return (cast(&info.name, call(info.method("_allocate"), args)), Some(info.name.clone()));
                 }
