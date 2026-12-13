@@ -4,8 +4,7 @@ use crate::jass::{Options, build_with};
 
 /// Bob Jenkins' lookup2.c (as published) with SStrHash2's normalization,
 /// compiled and run: what it gives (each length of the last 11 bytes).
-const C: [(&str, i32); 11] = [
-    ("", -1119235827),
+const C: [(&str, i32); 10] = [
     ("a", -1587459251),
     ("A", -1587459251),
     ("ab", -1331083366),
@@ -23,6 +22,8 @@ fn lookup2_as_published() {
     for (text, want) in C {
         assert_eq!(string_hash(text.as_bytes()), want, "{text:?}");
     }
+    // The game's native gives 0 for none, before its hash.
+    assert_eq!(string_hash(b""), 0);
     // Case and slashes don't count.
     assert_eq!(string_hash(b"Units/Human"), string_hash(b"UNITS\\HUMAN"));
 }
@@ -37,7 +38,10 @@ fn lookup2_against_c() {
     let output = std::fs::read_to_string(std::env::var("LOOKUP2_OUT").expect("LOOKUP2_OUT")).unwrap();
     let mut n = 0;
     for (text, want) in input.lines().zip(output.lines()) {
-        assert_eq!(string_hash(text.as_bytes()), want.parse::<i32>().unwrap(), "{text:?}");
+        // (An empty one's hashed by Storm's function, not by the native.)
+        if !text.is_empty() {
+            assert_eq!(string_hash(text.as_bytes()), want.parse::<i32>().unwrap(), "{text:?}");
+        }
         n += 1;
     }
     assert!(n > 1000);
