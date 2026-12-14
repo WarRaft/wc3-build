@@ -419,6 +419,7 @@ impl Reader<'_> {
         };
         match &base.kind {
             z::ExprKind::Var(name) => Some(Stmt::Set { name: name.clone(), index, value, line }),
+            z::ExprKind::This => Some(Stmt::Set { name: "this".into(), index, value, line }),
             z::ExprKind::Member(object, name) => Some(Stmt::SetMember { object: self.expr(object), name: name.clone(), index, value, line }),
             _ => {
                 self.error(line, "this can't be set: only a name, a member or an element of one");
