@@ -26,11 +26,13 @@ wc3-mcp's `jass_build`.
   | `inline`, `dead_code`, `string_hash`, `uglify` | `[build]` options |
   | `map`, `placed`, `tables`, `objects`, `audio`, `resource` | the map's own part of its script (as World Editor writes it) |
   | `whole` | a map's whole script (`whole::script`) |
+  | `compare` | two scripts compared by what they do (`wc3 check-we`: a build's and World Editor's) |
 
 - **Build / test:** `cargo test` (each output read back by jass-rs: no
   `strict` rule broken, no duplicate, clean names and types, calls only
-  up). Ignored tests with corpora: `tests/real.rs`, `tests/real_map.rs`,
-  `tests/manual.rs` (below).
+  up). Ignored tests with corpora: `tests/real.rs`, `tests/manual.rs`
+  (below). The map's part against World Editor's own: `wc3 check-we`
+  (wc3-rs), which compares by `compare.rs`.
 - **References:** the JassHelper manual (`../JassHelper-manual`: check it
   before lowering a feature), JassHelper's sources (`../vjass`),
   AdicHelper (`../AdicHelper`) for cJass.
@@ -575,50 +577,20 @@ its variables and the header of its `war3map.wct` build into one script
 whose only problems are the `gg_` names of the map's data, which the map's
 script will make (the build's stage 2).
 
-`tests/real_map.rs` (ignored) compares the map's part with World Editor's
-`war3map.j` by calls, numbers by their values: `MAP_W3I`, `MAP_SCRIPT`,
-`GAME_UI` (folders with `MiscData.txt` and `WorldEditData.txt`);
-`MAP_VARIABLES` for `InitGlobals`; `MAP_DIR` (the triggers' JASS and
-`initialization.txt`, which the server's `wtg_jass_files` writes) for the
-whole `main`, World Editor's `InitCustomTriggers` and `InitTrig_` read
-where they're called. The Castle and CruiserCommand: `config`, the
-players, the forces, the priorities and the setting up in `main` call
-what World Editor's do; The Castle's `InitGlobals` sets its 163 values as
-World Editor's does, and its whole `main` is World Editor's
-(every trigger set up alike; their order is the triggers' as they are,
-newer than its `war3map.j`). Its sounds (422 calls, 78 MP3 and 8 WAV
-durations), regions (338) and cameras (675), and CruiserCommand's, call
-and set what World Editor's do, none left out; so do the placed things
-of both, every function (The Castle: 108, with 96 that drop items;
-CruiserCommand: 40), the destructables and items as sets, and The
-Castle's whole `main` is 1475 calls. `MAPS` (a folder of maps' folders,
-each as `MAP`) does it for many: of Blizzard's 108 melee maps (from `War3.mpq`,
-`War3x.mpq` and `War3Patch.mpq`, which give `GAME_UI` and `GAME_FILES`
-too), 104 make every function alike (of about 16,000 units' angles, 307
-one off in the last digit); the four that don't are World Editor's for what their files
-don't say (an old World Editor's script, a sound's distance taken from
-its label's table, `ChooseRandomItem` where every other map of the same
-World Editor has `ChooseRandomItemEx`, a tileset's missing sound
-environment), listed with why in the test. The test takes `MAP` (the map's
-files, with its object data), `WTG_TEXT`, `MAP_PATCH` (a project's
-`TriggerData.patch.txt`), `GAME_UI` (the layers' `UI` folders, lowest
-first, with `SoundInfo`; the `Units` folder next to each gives the
-tables of `objects`), `GAME_FILES` (the game's sound files). The names
-the code uses are World Editor's script's, but for what the map's part
-makes; in `main`, what the map's code calls (JassHelper's initializers)
-isn't the map's part.
+**Against World Editor.** `wc3 check-we <map or folder or .mpq>...`
+(wc3-rs, `editor/src/check_we.rs`) has the original World Editor (wc3-we)
+save a map, builds what it saved and compares the two scripts function by
+function (`compare::modules`): statements on the IR, numbers by their
+values, one off in the last digit the same (its angles). What a build makes
+its own way counts as the same: the triggers set up in `main`, handles given
+back, the order of destructables and items. Not compared: triggers whose
+blocks World Editor makes functions (a build loops), sounds' lengths (no
+sound in wc3-we). What worldedit.exe does is read there by the addresses in
+wc3-we's `symbols/`; the code here names the function it follows.
 
-The whole map (`the_whole_main_as_world_editors`) takes `MAP_TRIGGERS`
-(the triggers' JASS) and `MAP_CODE` (the map's code: its `war3map.wct`'s
-header and the custom text of each trigger that's on, vJASS and all),
-builds them with the map's part, and compares the `main` with the one of
-its `war3map.j` (World Editor's, or JassHelper's after it); with
-`JASS_GAME` (folders with `common.j` and `Blizzard.j`) what's built must
-have no problem of names, types or the game's grammar that the map's
-`war3map.j` hasn't (`BUILT_OUT` keeps the script). Diablo III beta (a
-mix of 237 triggers and a `war3map.wct` of plain JASS and a vJASS scope):
-its map's part is World Editor's (12 angles one off in the last digit);
-the whole map builds (24,846 lines), its `main` is JassHelper's 667
-calls (211 triggers set up alike), and it checks clean, as its
-`war3map.j`. The Castle with its code: 1475 calls, 534 triggers, its
-`war3map.j`'s one problem and no other.
+Blizzard's 196 maps in `War3.mpq` and `War3x.mpq` (the campaign's and
+melee): all the same, every file and every function compared. World Editor's own
+bug not followed: it takes an id that ends in `Q` for a random group's
+number and writes `-1`, so an item `I00Q` never drops (CruiserCommand, the
+one difference there). A change of the map's
+part is checked by that run (20 minutes, `--jobs 10`).

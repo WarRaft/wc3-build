@@ -163,3 +163,58 @@ fn the_placement_by_how_many_users() {
     assert!(of(&[2, 2], 0, 0));
     assert!(of(&[], 0, 0));
 }
+
+#[test]
+fn a_players_fixed_start_and_race() {
+    let mut info = Info::default();
+    let player = |number: i32, fixed_start: i32| w3i_rs::Player { number, kind: 1, race: 1, fixed_start, ..Default::default() };
+    info.players = vec![player(0, 0), player(1, 1), player(2, 2), player(3, 3)];
+    let calls = |info: &Info, f: &str| crate::compare::statements(&player_slots(info)).into_iter().filter(|s| s.starts_with(f)).collect::<Vec<_>>();
+    assert_eq!(calls(&info, "ForcePlayerStartLocation"), ["ForcePlayerStartLocation(Player(1), 1)", "ForcePlayerStartLocation(Player(3), 3)"]);
+    let selectable = |info: &Info| calls(info, "SetPlayerRaceSelectable").iter().map(|s| s.ends_with(", true)")).collect::<Vec<_>>();
+    assert_eq!(selectable(&info), [true; 4]);
+    info.flags |= FIXED_PLAYER_SETTINGS;
+    assert_eq!(selectable(&info), [false, false, true, true]);
+}
+
+#[test]
+fn rescued_players_forces_and_places_preferred() {
+    let mut info = Info::default();
+    let player = |number: i32, kind: i32| w3i_rs::Player { number, kind, ..Default::default() };
+    info.players = vec![player(0, 1), player(3, 4), player(5, 1)];
+    let of = |f: &Function, name: &str| crate::compare::statements(f).into_iter().filter(|s| s.starts_with(name)).collect::<Vec<_>>();
+    assert_eq!(
+        of(&player_slots(&info), "SetPlayerAlliance("),
+        ["SetPlayerAlliance(Player(3), Player(0), ALLIANCE_RESCUABLE, true)", "SetPlayerAlliance(Player(3), Player(5), ALLIANCE_RESCUABLE, true)"]
+    );
+    // A force of no players isn't counted.
+    let force = |players: u32| w3i_rs::Force { players, ..Default::default() };
+    info.forces = vec![force(0b1), force(0), force(0b1000)];
+    assert_eq!(of(&teams(&info), "SetPlayerTeam"), ["SetPlayerTeam(Player(0), 0)", "SetPlayerTeam(Player(3), 1)"]);
+    // Itself counted, not written; by the players' numbers.
+    info.players[1].ally_high = 0b101001;
+    assert_eq!(
+        of(&ally_priorities(&info), "SetStartLocPrio"),
+        ["SetStartLocPrioCount(1, 3)", "SetStartLocPrio(1, 0, 0, MAP_LOC_PRIO_HIGH)", "SetStartLocPrio(1, 1, 2, MAP_LOC_PRIO_HIGH)"]
+    );
+}
+
+#[test]
+fn a_sounds_distances_one_its_labels() {
+    use w3s_rs::SOUND_3D;
+    let mut game = GameData::default();
+    let cells = [["SoundName", "Hum"], ["FileNames", "Hum.wav"], ["DirectoryBase", "Sound\\"], ["MinDistance", "600"], ["MaxDistance", "10000"], ["DistanceCutoff", "3000"]];
+    let mut slk = String::from("ID;PWXL;N;E\n");
+    for (y, x) in (0..2).flat_map(|y| (0..cells.len()).map(move |x| (y, x))) {
+        slk += &format!("C;Y{};X{};K\"{}\"\n", y + 1, x + 1, cells[x][y]);
+    }
+    game.add_sound_info(&(slk + "E\n"));
+    let mut hum = w3s_rs::Sound::new("gg_snd_Hum", "Sound\\Hum.wav");
+    hum.flags = SOUND_3D;
+    hum.min_distance = 2000.0;
+    hum.distance_cutoff = 3000.0;
+    let sounds_ = w3s_rs::Sounds { version: 1, sounds: vec![hum] };
+    let calls = crate::compare::statements(&sounds(&sounds_, &game, &|_| None).0);
+    assert!(calls.contains(&"SetSoundDistances(gg_snd_Hum, 2000, 10000)".to_string()), "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("Cutoff") || c.contains("Cone")), "{calls:?}");
+}

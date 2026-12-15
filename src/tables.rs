@@ -16,11 +16,8 @@ fn function(name: impl Into<String>, body: Vec<Stmt>) -> Function {
     Function::new(name, body, Origin::file(ORIGIN))
 }
 
-/// A type in a random group: its id, none (`-1`) for an empty cell.
 fn id(r: Rawcode) -> Expr {
-    if r.is_none() || r.to_int() == u32::MAX {
-        Expr::int(-1)
-    } else if r.is_printable() {
+    if r.is_printable() {
         Expr::rawcode(&r.to_string())
     } else {
         Expr::int(r.to_int() as i32)
@@ -56,42 +53,51 @@ fn per_player(info: &Info, name: &str, calls: impl Fn(i32) -> Vec<Stmt>) -> Vec<
     out
 }
 
-/// `InitUpgrades`: for each upgrade, by the order of its first entry, a
-/// player's researched levels (`SetPlayerTechResearched`, the highest
-/// researched level counting from 1) and the first level made
-/// unavailable (`SetPlayerTechMaxAllowed`, counting from 0).
+/// `InitUpgrades`: for each upgrade, by the order of its first entry, the
+/// first level a player can't have (`SetPlayerTechMaxAllowed`, counting
+/// from 0), then the highest researched (`SetPlayerTechResearched`,
+/// counting from 1), as worldedit.exe 0x5CDC50.
 pub fn upgrades(info: &Info) -> Vec<Function> {
     per_player(info, "InitUpgrades", |n| {
-        // (id, researched?) → the level written, in the order first met.
-        let mut set: Vec<((Rawcode, bool), i32)> = Vec::new();
+        // (id, the first level shut, the highest researched).
+        let mut set: Vec<(Rawcode, Option<i32>, Option<i32>)> = Vec::new();
         for u in info.upgrades.iter().filter(|u| players(info, u.players).any(|p| p == n)) {
-            let (researched, level) = match u.availability {
-                2 => (true, u.level + 1),
-                0 => (false, u.level),
-                _ => continue,
-            };
-            match set.iter_mut().find(|(k, _)| *k == (u.id, researched)) {
-                Some((_, l)) => *l = if researched { (*l).max(level) } else { (*l).min(level) },
-                None => set.push(((u.id, researched), level)),
+            let k = set.iter().position(|s| s.0 == u.id).unwrap_or_else(|| {
+                set.push((u.id, None, None));
+                set.len() - 1
+            });
+            let (_, shut, researched) = &mut set[k];
+            match u.availability {
+                0 => *shut = Some(shut.map_or(u.level, |l| l.min(u.level))),
+                2 => *researched = (*researched).max(Some(u.level)),
+                _ => {}
             }
         }
+        let call = |name: &str, r: Rawcode, level: i32| Stmt::call(name, vec![player(n), id(r), Expr::int(level)]);
         set.into_iter()
-            .map(|((r, researched), level)| {
-                let call = if researched { "SetPlayerTechResearched" } else { "SetPlayerTechMaxAllowed" };
-                Stmt::call(call, vec![player(n), id(r), Expr::int(level)])
+            .flat_map(|(r, shut, researched)| {
+                [shut.map(|l| call("SetPlayerTechMaxAllowed", r, l)), researched.map(|l| call("SetPlayerTechResearched", r, l + 1))]
             })
+            .flatten()
             .collect()
     })
 }
 
 /// `InitTechTree`: what each player can't make (`SetPlayerTechMaxAllowed`
-/// 0), in the file's order.
-pub fn tech_tree(info: &Info) -> Vec<Function> {
+/// 0) or use (an ability: `SetPlayerAbilityAvailable`), in the file's
+/// order.
+pub fn tech_tree(info: &Info, objects: &crate::objects::Objects) -> Vec<Function> {
     per_player(info, "InitTechTree", |n| {
         info.techs
             .iter()
             .filter(|t| players(info, t.players).any(|p| p == n))
-            .map(|t| Stmt::call("SetPlayerTechMaxAllowed", vec![player(n), id(t.id), Expr::int(0)]))
+            .map(|t| {
+                if objects.is_ability(t.id) {
+                    Stmt::call("SetPlayerAbilityAvailable", vec![player(n), id(t.id), Expr::bool(false)])
+                } else {
+                    Stmt::call("SetPlayerTechMaxAllowed", vec![player(n), id(t.id), Expr::int(0)])
+                }
+            })
             .collect()
     })
 }
@@ -116,11 +122,7 @@ pub fn random_groups(info: &Info) -> Option<(Function, Vec<Global>)> {
         let mut g = Global::new(name.clone(), "integer", None, Origin::file(ORIGIN));
         g.array = true;
         globals.push(g);
-        b.push(Stmt::call("RandomDistReset", Vec::new()));
-        for (i, (chance, _)) in t.rows.iter().enumerate() {
-            b.push(Stmt::call("RandomDistAddItem", vec![Expr::int(i), Expr::int(*chance)]));
-        }
-        b.push(Stmt::set("curset", Expr::call("RandomDistChoose", Vec::new())));
+        b.extend(crate::placed::choose(t.rows.iter().enumerate().map(|(i, (chance, _))| (Expr::int(i), *chance)), "curset"));
         let columns = t.columns.len();
         let fill = |ids: &mut dyn Iterator<Item = Expr>| -> Vec<Stmt> {
             ids.take(columns).enumerate().map(|(c, v)| Stmt::set_at(name.clone(), Expr::int(c), v)).collect()
@@ -131,7 +133,7 @@ pub fn random_groups(info: &Info) -> Option<(Function, Vec<Global>)> {
             .enumerate()
             .map(|(i, (_, ids))| {
                 let cond = Expr::binary(Expr::var("curset"), BinOp::Eq, Expr::int(i));
-                (cond, fill(&mut ids.iter().map(|&r| id(r)).chain(std::iter::repeat_with(|| Expr::int(-1)))))
+                (cond, fill(&mut ids.iter().map(|&r| crate::placed::one_of(info, r)).chain(std::iter::repeat_with(|| Expr::int(-1)))))
             })
             .collect();
         let none = fill(&mut std::iter::repeat_with(|| Expr::int(-1)));
@@ -145,14 +147,13 @@ pub fn random_groups(info: &Info) -> Option<(Function, Vec<Global>)> {
 }
 
 /// `ItemTable<number>_DropItems` for each of the map's item tables, as a
-/// thing's own drops (`placed`).
+/// thing's own drops (`placed`); none for one with no items.
 pub fn item_tables(info: &Info) -> Vec<Function> {
     info.item_tables
         .iter()
-        .map(|t| {
+        .filter_map(|t| {
             let sets: Vec<doo_rs::ItemSet> = t.sets.iter().map(|s| s.iter().map(|&(chance, r)| (r, chance.max(0) as u32)).collect()).collect();
-            let sets = crate::placed::drop_sets(&sets).unwrap_or_default();
-            crate::placed::drop_items(format!("ItemTable{:06}_DropItems", t.number), &sets)
+            crate::placed::drops(&sets).then(|| crate::placed::drop_items(info, format!("ItemTable{:06}_DropItems", t.number), &sets))
         })
         .collect()
 }

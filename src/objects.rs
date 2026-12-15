@@ -18,9 +18,14 @@ pub struct Objects {
     buildings: HashSet<Rawcode>,
     items: HashSet<Rawcode>,
     team_colors: HashMap<Rawcode, i32>,
+    /// Unit types a placed one of which can't have a color of its own
+    /// (`customTeamColor` 0).
+    own_colors: HashSet<Rawcode>,
     hero_abilities: HashSet<Rawcode>,
-    /// Unit types with the gold mine's ability (`Agld`).
-    gold_mines: HashSet<Rawcode>,
+    /// The unit types' abilities.
+    abilities: HashMap<Rawcode, Vec<Rawcode>>,
+    /// What each ability is of (`code`): all the game's and the map's.
+    codes: HashMap<Rawcode, Rawcode>,
     /// The game's abilities' orders: on, off.
     orders: HashMap<Rawcode, (String, String)>,
     /// The map's custom abilities, by their standard ones: World Editor
@@ -37,9 +42,18 @@ pub enum Placed {
     Item,
 }
 
-/// Whether a list of abilities has the gold mine's.
-fn mines(list: &str) -> bool {
-    list.split(',').any(|a| a.trim() == "Agld")
+/// A list of abilities (`abilList`).
+fn abilities(list: &str) -> Vec<Rawcode> {
+    list.split(',').filter_map(|a| Rawcode::parse(a.trim())).collect()
+}
+
+/// A gold mine, as World Editor tells them: by an ability's code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mine {
+    Plain,
+    /// The Undead's: made by `CreateBlightedGoldmine`.
+    Blighted,
+    Entangled,
 }
 
 /// The game's tables of the types [`Objects::add_table`] reads (`Units\`).
@@ -75,7 +89,7 @@ impl Objects {
     }
 
     /// A table of the game's (`.slk`): `Units\UnitBalance.slk` (`isbldg`),
-    /// `Units\unitUI.slk` (`teamColor`), `Units\ItemData.slk` (its ids are
+    /// `Units\unitUI.slk` (`teamColor`, `customTeamColor`), `Units\ItemData.slk` (its ids are
     /// items'), `Units\UnitAbilities.slk` (`abilList`: gold mines),
     /// `Units\AbilityData.slk` (`hero`); any other is left alone.
     /// Each row is its first column's id.
@@ -94,16 +108,19 @@ impl Objects {
         if first.eq_ignore_ascii_case("unitAbilID") {
             if let Some(c) = column("abilList") {
                 for (r, id) in rows() {
-                    if mines(&table.text(r, c)) {
-                        self.gold_mines.insert(id);
-                    } else {
-                        self.gold_mines.remove(&id);
-                    }
+                    self.abilities.insert(id, abilities(&table.text(r, c)));
                 }
             }
             return;
         }
         if first.eq_ignore_ascii_case("alias") {
+            if let Some(c) = column("code") {
+                for (r, id) in rows() {
+                    if let Some(code) = Rawcode::parse(table.text(r, c).trim()) {
+                        self.codes.insert(id, code);
+                    }
+                }
+            }
             if let Some(c) = column("hero") {
                 for (r, id) in rows() {
                     if truth(table.text(r, c)) {
@@ -121,6 +138,15 @@ impl Objects {
                     self.buildings.insert(id);
                 } else {
                     self.buildings.remove(&id);
+                }
+            }
+        }
+        if let Some(c) = column("customTeamColor") {
+            for (r, id) in rows() {
+                if truth(table.text(r, c)) {
+                    self.own_colors.remove(&id);
+                } else {
+                    self.own_colors.insert(id);
                 }
             }
         }
@@ -157,7 +183,8 @@ impl Objects {
 
     /// A map's object data (`war3map.w3u`, `.w3t`, `.w3a`): a custom
     /// object is what its standard one is, but for the fields it changes
-    /// (`ubdg` building, `utco` team color, `aher` hero ability). In a
+    /// (`ubdg` building, `utco` team color, `utcc` whether a
+    /// placed one can have its own, `aher` hero ability). In a
     /// Reign of Chaos map, `war3map.w3u` has the items too: a custom
     /// object whose standard one is an item is one.
     pub fn add_object_data(&mut self, data: &ObjectData) {
@@ -182,16 +209,15 @@ impl Objects {
                         if let Some(&c) = self.team_colors.get(&o.base) {
                             self.team_colors.insert(id, c);
                         }
-                        if self.gold_mines.contains(&o.base) {
-                            self.gold_mines.insert(id);
+                        if self.own_colors.contains(&o.base) {
+                            self.own_colors.insert(id);
+                        }
+                        if let Some(list) = self.abilities.get(&o.base).cloned() {
+                            self.abilities.insert(id, list);
                         }
                     }
                     if let Some(Value::Str(list)) = field(o, b"uabi") {
-                        if mines(&list) {
-                            self.gold_mines.insert(id);
-                        } else {
-                            self.gold_mines.remove(&id);
-                        }
+                        self.abilities.insert(id, abilities(&list));
                     }
                     if let Some(b) = int(field(o, b"ubdg")) {
                         if b != 0 {
@@ -203,10 +229,16 @@ impl Objects {
                     if let Some(c) = int(field(o, b"utco")) {
                         self.team_colors.insert(id, c);
                     }
+                    match int(field(o, b"utcc")) {
+                        Some(0) => drop(self.own_colors.insert(id)),
+                        Some(_) => drop(self.own_colors.remove(&id)),
+                        None => {}
+                    }
                 }
                 Kind::Ability => {
                     if custom {
                         self.custom_abilities.insert(id, o.base);
+                        self.codes.insert(id, self.codes.get(&o.base).copied().unwrap_or(o.base));
                         if self.hero_abilities.contains(&o.base) {
                             self.hero_abilities.insert(id);
                         }
@@ -248,9 +280,33 @@ impl Objects {
         self.team_colors.get(&unit).copied().filter(|&c| c >= 0)
     }
 
-    /// Whether a unit type is a gold mine: World Editor sets its gold.
-    pub fn is_gold_mine(&self, unit: Rawcode) -> bool {
-        self.gold_mines.contains(&unit)
+    /// Whether a placed unit of the type can have a color of its own.
+    pub fn colored(&self, unit: Rawcode) -> bool {
+        !self.own_colors.contains(&unit)
+    }
+
+    /// The gold mine a unit type is, if it is one: World Editor sets its
+    /// gold (worldedit.exe 0x4EE700).
+    pub fn mine(&self, unit: Rawcode) -> Option<Mine> {
+        [(b"Abgm", Mine::Blighted), (b"Agld", Mine::Plain), (b"Aegm", Mine::Entangled)]
+            .into_iter()
+            .find(|(code, _)| self.has_ability(unit, code))
+            .map(|(_, m)| m)
+    }
+
+    /// Whether a unit type is a way gate (worldedit.exe 0x4EE2D0).
+    pub fn is_waygate(&self, unit: Rawcode) -> bool {
+        self.has_ability(unit, b"Awrp")
+    }
+
+    /// Whether a unit type has an ability made as `code`.
+    fn has_ability(&self, unit: Rawcode, code: &[u8; 4]) -> bool {
+        self.abilities.get(&unit).is_some_and(|list| list.iter().any(|a| self.codes.get(a).unwrap_or(a).0 == *code))
+    }
+
+    /// Whether the id is an ability's, the game's or the map's.
+    pub fn is_ability(&self, id: Rawcode) -> bool {
+        self.codes.contains_key(&id)
     }
 
     pub fn is_hero_ability(&self, ability: Rawcode) -> bool {

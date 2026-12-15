@@ -14,7 +14,7 @@ use doo_rs::{Doodad, ItemSet, Random, Unit};
 use parser_rs::Rawcode;
 
 use crate::ir::*;
-use crate::objects::{Objects, Placed};
+use crate::objects::{Mine, Objects, Placed};
 
 /// A destructable's flag: the game makes it from `war3map.doo` (World
 /// Editor clears it for those its script makes).
@@ -125,11 +125,52 @@ fn drop_trigger(b: &mut Vec<Stmt>, me: &Expr, unit: bool, drops: String) {
     b.push(Stmt::call("TriggerAddAction", vec![Expr::var("t"), Expr::code(drops)]));
 }
 
-/// An item of a set: its id, or a random item of a level and class
-/// (`YlI1`: `Y`, the class (`Y` any, `i` permanent ...), `I`, the level),
-/// of any level (Diablo III beta drops items of 11 and 13).
-fn drop_item(r: Rawcode) -> Expr {
-    const CLASSES: [&str; 8] = [
+/// `war3map.w3i`'s flag: the map has item classes (The Frozen Throne's).
+const ITEM_CLASSES: u32 = 0x8000;
+
+/// A type of a list to choose from (a set's item, a random group's cell):
+/// its id; none (`-1`); or any unit, building or item of a level, its id
+/// `Y`, the items' class (`Y` any, `i` permanent ...), `U`, `B` or `I`,
+/// and the level from `0` (`:` is 10, `/` any; Diablo III beta drops items
+/// of 11 and 13); or a column of one of the map's random
+/// groups. As World Editor reads it (worldedit.exe 0x5CC690, 0x5E8700).
+pub(crate) fn one_of(info: &w3i_rs::Info, r: Rawcode) -> Expr {
+    if r.is_none() || r.to_int() == u32::MAX {
+        return Expr::int(-1);
+    }
+    let [a, class, kind, level] = r.0;
+    // A column, the number of one of the map's random groups, `Q`. World
+    // Editor takes any id that ends so for one, and writes `-1` for a real
+    // item `I00Q`, which then never drops: here it's the item.
+    if level == b'Q' {
+        let number = i32::from(u16::from_le_bytes([class, kind]));
+        match info.unit_tables.iter().position(|t| t.number == number) {
+            Some(index) => return Expr::Index(crate::tables::group_name(index), Box::new(Expr::int(a))),
+            None if r.0.iter().all(u8::is_ascii_alphanumeric) => return id(r),
+            None => return Expr::int(-1),
+        }
+    }
+    let level = level as i8 as i32 - b'0' as i32;
+    if a == b'Y' && level >= -1 {
+        let any = match (kind, class) {
+            (b'U', b'Y') => Some((Placed::Unit, 0)),
+            (b'B', b'Y') => Some((Placed::Building, 0)),
+            (b'I', b'Y') => Some((Placed::Item, 0)),
+            (b'I', b'i'..=b'o') => Some((Placed::Item, class - b'i' + 1)),
+            _ => None,
+        };
+        if let Some((kind, class)) = any {
+            return any_of(info, kind, level, class);
+        }
+    }
+    id(r)
+}
+
+/// Any unit, building or item of a level (worldedit.exe 0x5CB990): an item
+/// of class `class` (0 any) when the map has classes.
+fn any_of(info: &w3i_rs::Info, kind: Placed, level: i32, class: u8) -> Expr {
+    const CLASSES: [&str; 9] = [
+        "ITEM_TYPE_ANY",
         "ITEM_TYPE_PERMANENT",
         "ITEM_TYPE_CHARGED",
         "ITEM_TYPE_POWERUP",
@@ -139,48 +180,48 @@ fn drop_item(r: Rawcode) -> Expr {
         "ITEM_TYPE_MISCELLANEOUS",
         "ITEM_TYPE_UNKNOWN",
     ];
-    if r.is_none() || r.to_int() == u32::MAX {
-        return Expr::int(-1);
-    }
-    let [a, class, i, level] = r.0;
-    if a == b'Y' && i == b'I' && level.is_ascii_digit() {
-        let level = Expr::int(level - b'0');
-        let class = match class {
-            b'Y' => Some("ITEM_TYPE_ANY"),
-            b'i'..=b'p' => Some(CLASSES[(class - b'i') as usize]),
-            _ => None,
-        };
-        if let Some(class) = class {
-            return Expr::call("ChooseRandomItemEx", vec![Expr::var(class), level]);
+    match kind {
+        Placed::Unit => Expr::call("ChooseRandomCreep", vec![Expr::int(level)]),
+        Placed::Building => Expr::call("ChooseRandomNPBuilding", Vec::new()),
+        Placed::Item if info.flags & ITEM_CLASSES == 0 => Expr::call("ChooseRandomItem", vec![Expr::int(level)]),
+        Placed::Item => {
+            let class = CLASSES.get(class as usize).copied().unwrap_or(CLASSES[0]);
+            Expr::call("ChooseRandomItemEx", vec![Expr::var(class), Expr::int(level)])
         }
     }
-    id(r)
 }
 
-/// The sets that drop anything: none when no set has an item.
-pub(crate) fn drop_sets(sets: &[ItemSet]) -> Option<Vec<&ItemSet>> {
-    let sets: Vec<&ItemSet> = sets.iter().filter(|s| !s.is_empty()).collect();
-    (!sets.is_empty()).then_some(sets)
+/// One of `list` chosen by its chances (percents; `into` set to it), none
+/// (`-1`) for what they don't make of a hundred.
+pub(crate) fn choose(list: impl IntoIterator<Item = (Expr, i32)>, into: &str) -> Vec<Stmt> {
+    let mut b = vec![Stmt::call("RandomDistReset", Vec::new())];
+    let mut total = 0;
+    for (what, chance) in list {
+        total += chance;
+        b.push(Stmt::call("RandomDistAddItem", vec![what, Expr::int(chance)]));
+    }
+    if total < 100 {
+        b.push(Stmt::call("RandomDistAddItem", vec![Expr::int(-1), Expr::int(100 - total)]));
+    }
+    b.push(Stmt::set(into, Expr::call("RandomDistChoose", Vec::new())));
+    b
+}
+
+/// Whether any set has an item: World Editor makes a function that drops
+/// them, the empty sets' nothing too.
+pub(crate) fn drops(sets: &[ItemSet]) -> bool {
+    sets.iter().any(|s| !s.is_empty())
 }
 
 /// `<Kind><index>_DropItems`: one item of each set dropped where the thing
 /// died, unless it's a hidden unit or one changing owner from any but
 /// Neutral Hostile; a set short of 100 percent may drop none (`-1`).
-pub(crate) fn drop_items(name: String, sets: &[&ItemSet]) -> Function {
+pub(crate) fn drop_items(info: &w3i_rs::Info, name: String, sets: &[ItemSet]) -> Function {
     let v = Expr::var;
     let null = || Expr::lit("null");
     let mut drops = Vec::new();
     for set in sets {
-        drops.push(Stmt::call("RandomDistReset", Vec::new()));
-        let mut total = 0;
-        for &(item, chance) in set.iter() {
-            total += chance;
-            drops.push(Stmt::call("RandomDistAddItem", vec![drop_item(item), Expr::int(chance)]));
-        }
-        if total < 100 {
-            drops.push(Stmt::call("RandomDistAddItem", vec![Expr::int(-1), Expr::int(100 - total)]));
-        }
-        drops.push(Stmt::set("itemID", Expr::call("RandomDistChoose", Vec::new())));
+        drops.extend(choose(set.iter().map(|&(item, chance)| (one_of(info, item), chance as i32)), "itemID"));
         drops.push(Stmt::If {
             branches: vec![(
                 Expr::binary(v("trigUnit"), BinOp::NotEq, null()),
@@ -277,12 +318,12 @@ fn destructables(p: &Placing, doodads: &[Doodad], made: &mut Made) {
         }
         if d.item_table >= 0 {
             match item_table(p, d.item_table) {
-                Ok(f) => drop_trigger(&mut b, &me, false, f),
+                Ok(f) => f.into_iter().for_each(|f| drop_trigger(&mut b, &me, false, f)),
                 Err(e) => made.errors.push(error(format!("{}: {e}", name("dest", pl.id, d.number)))),
             }
-        } else if let Some(sets) = drop_sets(&d.item_sets) {
+        } else if drops(&d.item_sets) {
             let f = format!("Doodad{index:06}_DropItems");
-            made.functions.push(drop_items(f.clone(), &sets));
+            made.functions.push(drop_items(p.info, f.clone(), &d.item_sets));
             drop_trigger(&mut b, &me, false, f);
         }
     }
@@ -332,10 +373,8 @@ fn items(p: &Placing, units: &[Unit], made: &mut Made) {
 
 /// What sets `into` (`unitID`, `itemID`) to a random thing's type: a
 /// column of one of the map's random groups (`gg_rg_003[1]`: see
-/// `tables`), one of its own list by chance, or any of a level (a creep,
-/// `ChooseRandomCreep`; a building, `ChooseRandomNPBuilding`; an item of a
-/// class, `ChooseRandomItemEx`). The last two aren't in Blizzard's maps:
-/// made as their names say.
+/// `tables`), one of its own list by chance, or any of a level
+/// ([`any_of`]).
 fn random(p: &Placing, u: &Unit, kind: Placed, into: &str) -> Result<Vec<Stmt>, String> {
     Ok(match &u.random {
         // The group by its number; its global by its place.
@@ -345,35 +384,8 @@ fn random(p: &Placing, u: &Unit, kind: Placed, into: &str) -> Result<Vec<Stmt>, 
             };
             vec![Stmt::set(into, Expr::Index(crate::tables::group_name(index), Box::new(Expr::int(*position))))]
         }
-        Random::Table(list) => {
-            let mut b = vec![Stmt::call("RandomDistReset", Vec::new())];
-            for &(r, chance) in list {
-                b.push(Stmt::call("RandomDistAddItem", vec![id(r), Expr::int(chance)]));
-            }
-            b.push(Stmt::set(into, Expr::call("RandomDistChoose", Vec::new())));
-            b
-        }
-        Random::Any { level, class } => {
-            let any = match kind {
-                Placed::Unit => Expr::call("ChooseRandomCreep", vec![Expr::int(*level)]),
-                Placed::Building => Expr::call("ChooseRandomNPBuilding", Vec::new()),
-                Placed::Item => {
-                    const CLASSES: [&str; 8] = [
-                        "ITEM_TYPE_ANY",
-                        "ITEM_TYPE_PERMANENT",
-                        "ITEM_TYPE_CHARGED",
-                        "ITEM_TYPE_POWERUP",
-                        "ITEM_TYPE_ARTIFACT",
-                        "ITEM_TYPE_PURCHASABLE",
-                        "ITEM_TYPE_CAMPAIGN",
-                        "ITEM_TYPE_MISCELLANEOUS",
-                    ];
-                    let class = CLASSES.get(*class as usize).copied().unwrap_or("ITEM_TYPE_ANY");
-                    Expr::call("ChooseRandomItemEx", vec![Expr::var(class), Expr::int(*level)])
-                }
-            };
-            vec![Stmt::set(into, any)]
-        }
+        Random::Table(list) => choose(list.iter().map(|&(r, chance)| (one_of(p.info, r), chance as i32)), into),
+        Random::Any { level, class } => vec![Stmt::set(into, any_of(p.info, kind, *level, *class))],
         // Not random after all: none.
         Random::None(_) => vec![Stmt::set(into, Expr::int(-1))],
     })
@@ -385,12 +397,12 @@ fn chosen_one(into: &str, body: Vec<Stmt>) -> Stmt {
 }
 
 /// The function that drops one of the map's item tables' items (see
-/// `tables`), when the map has that table.
-fn item_table(p: &Placing, number: i32) -> Result<String, String> {
-    if p.info.item_tables.iter().any(|t| t.number == number) {
-        Ok(format!("ItemTable{number:06}_DropItems"))
-    } else {
-        Err(format!("drops from item table {number}, which the map hasn't"))
+/// `tables`): none of a table with no items; an error for one the map
+/// hasn't.
+fn item_table(p: &Placing, number: i32) -> Result<Option<String>, String> {
+    match p.info.item_tables.iter().find(|t| t.number == number) {
+        Some(t) => Ok(t.sets.iter().any(|s| !s.is_empty()).then(|| format!("ItemTable{number:06}_DropItems"))),
+        None => Err(format!("drops from item table {number}, which the map hasn't")),
     }
 }
 
@@ -494,7 +506,19 @@ fn unit(p: &Placing, index: usize, u: &Unit, out: &mut Vec<Stmt>, made: &mut Mad
         }
     };
     let ty = if random.is_some() { Expr::var("unitID") } else { id(pl.id) };
-    let mut b = vec![Stmt::set(target, Expr::call("CreateUnit", vec![Expr::var("p"), ty, coord(pl.x), coord(pl.y), degrees(pl.angle)]))];
+    let mine = p.objects.mine(pl.id);
+    let mut b = vec![Stmt::set(
+        target,
+        // The Undead's mine: the game makes it with its blight.
+        if mine == Some(Mine::Blighted) {
+            Expr::call("CreateBlightedGoldmine", vec![Expr::var("p"), coord(pl.x), coord(pl.y), degrees(pl.angle)])
+        } else {
+            Expr::call("CreateUnit", vec![Expr::var("p"), ty, coord(pl.x), coord(pl.y), degrees(pl.angle)])
+        },
+    )];
+    if u.uprooted & 1 != 0 {
+        b.push(call("IssueImmediateOrder", vec![Expr::string("unroot")]));
+    }
     let hero = pl.id.0[0].is_ascii_uppercase();
     if hero && u.level > 1 {
         b.push(call("SetHeroLevel", vec![Expr::int(u.level), Expr::bool(false)]));
@@ -514,10 +538,10 @@ fn unit(p: &Placing, index: usize, u: &Unit, out: &mut Vec<Stmt>, made: &mut Mad
         b.push(call("SetUnitState", vec![Expr::var("UNIT_STATE_MANA"), Expr::int(u.mana)]));
     }
     // A mine's gold, whatever it is (12500 too).
-    if p.objects.is_gold_mine(pl.id) {
+    if mine.is_some() {
         b.push(call("SetResourceAmount", vec![Expr::int(u.gold)]));
     }
-    if u.waygate >= 0 {
+    if u.waygate >= 0 && p.objects.is_waygate(pl.id) {
         // A region the map hasn't: nothing (Blizzard's BloodvenomFalls, a
         // mine "to" region 0).
         if let Some(g) = p.regions.and_then(|r| r.regions.iter().find(|g| g.index == u.waygate)) {
@@ -526,16 +550,15 @@ fn unit(p: &Placing, index: usize, u: &Unit, out: &mut Vec<Stmt>, made: &mut Mad
             b.push(call("WaygateActivate", vec![Expr::bool(true)]));
         }
     }
-    // A mine's color is never set (Blizzard's maps: 7 of 7); a random
-    // unit's is red unless it has one (559 of 559).
-    let color = if p.objects.is_gold_mine(pl.id) {
-        None
-    } else if u.color >= 0 {
+    // Its own when its type lets it (a mine's doesn't), else the type's; a
+    // random one has none.
+    let color = if u.color >= 0 && p.objects.colored(pl.id) {
         Some(u.color)
-    } else if random.is_some() {
-        Some(0)
     } else {
-        p.objects.team_color(pl.id)
+        match pl.id {
+            RANDOM_UNIT | RANDOM_BUILDING => None,
+            _ => p.objects.team_color(pl.id),
+        }
     };
     if let Some(c) = color {
         b.push(call("SetUnitColor", vec![Expr::call("ConvertPlayerColor", vec![Expr::int(c)])]));
@@ -559,12 +582,12 @@ fn unit(p: &Placing, index: usize, u: &Unit, out: &mut Vec<Stmt>, made: &mut Mad
     }
     if u.item_table >= 0 {
         match item_table(p, u.item_table) {
-            Ok(f) => drop_trigger(&mut b, &me, true, f),
+            Ok(f) => f.into_iter().for_each(|f| drop_trigger(&mut b, &me, true, f)),
             Err(e) => made.errors.push(error(format!("{gg}: {e}"))),
         }
-    } else if let Some(sets) = drop_sets(&u.item_sets) {
+    } else if drops(&u.item_sets) {
         let f = format!("Unit{index:06}_DropItems");
-        made.functions.push(drop_items(f.clone(), &sets));
+        made.functions.push(drop_items(p.info, f.clone(), &u.item_sets));
         drop_trigger(&mut b, &me, true, f);
     }
     match random {

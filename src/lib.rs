@@ -4,6 +4,7 @@
 pub mod angelscript;
 pub mod bytecode;
 pub mod audio;
+pub mod compare;
 pub mod from_jass;
 pub mod from_zinc;
 pub mod ir;

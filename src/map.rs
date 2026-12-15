@@ -48,6 +48,20 @@ pub struct GameData {
     /// The game's sounds' labels (`UI\SoundInfo\*.slk`), by their files
     /// (`DirectoryBase` and each of `FileNames`), lowercase.
     pub sound_labels: HashMap<String, String>,
+    /// What each label sets: a sound's value is written when it's another.
+    pub sound_params: HashMap<String, SoundParams>,
+}
+
+/// A label's settings (`UI\SoundInfo\*.slk`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SoundParams {
+    pub volume: f32,
+    pub pitch: f32,
+    pub channel: f32,
+    /// Nearest, farthest, cut off.
+    pub distances: [f32; 3],
+    /// Inside, outside, the volume outside.
+    pub cone: [f32; 3],
 }
 
 /// The size of a cell, in the game's units.
@@ -104,6 +118,7 @@ impl GameData {
             night: by_tileset("NightAmbience"),
             sound_environments: by_tileset("SoundEnvironment"),
             sound_labels: HashMap::new(),
+            sound_params: HashMap::new(),
         }
     }
 
@@ -120,6 +135,14 @@ impl GameData {
             if name.is_empty() {
                 continue;
             }
+            let number = |name: &str| column(name).and_then(|c| table.text(row, c).trim().parse().ok()).unwrap_or(0.0);
+            self.sound_params.entry(name.clone()).or_insert_with(|| SoundParams {
+                volume: number("Volume"),
+                pitch: number("Pitch"),
+                channel: number("Channel"),
+                distances: ["MinDistance", "MaxDistance", "DistanceCutoff"].map(number),
+                cone: ["InsideAngle", "OutsideAngle", "OutsideVolume"].map(number),
+            });
             // A folder with or without its `\` (both in the game's tables).
             let mut base = table.text(row, dir);
             if !base.is_empty() && !base.ends_with('\\') {
@@ -241,6 +264,7 @@ fn collect_sets(body: &[Stmt], out: &mut std::collections::HashSet<String>) {
 const RACES: [&str; 5] = ["RACE_PREF_RANDOM", "RACE_PREF_HUMAN", "RACE_PREF_ORC", "RACE_PREF_UNDEAD", "RACE_PREF_NIGHTELF"];
 /// A player's kind: a user.
 const USER: i32 = 1;
+const RESCUABLE: i32 = 4;
 const CONTROLLERS: [&str; 5] = ["MAP_CONTROL_USER", "MAP_CONTROL_USER", "MAP_CONTROL_COMPUTER", "MAP_CONTROL_NEUTRAL", "MAP_CONTROL_RESCUABLE"];
 
 /// Flags of `war3map.w3i` (`w3i_rs::FLAGS`).
@@ -313,7 +337,7 @@ pub fn start(map: &Map, game: &GameData) -> Result<Module, Vec<Error>> {
         m.globals.extend(globals);
         parts.push("CreateCameras");
     }
-    for (name, functions) in [("InitUpgrades", crate::tables::upgrades(info)), ("InitTechTree", crate::tables::tech_tree(info))] {
+    for (name, functions) in [("InitUpgrades", crate::tables::upgrades(info)), ("InitTechTree", crate::tables::tech_tree(info, map.objects))] {
         if !functions.is_empty() {
             m.functions.extend(functions);
             parts.push(name);
@@ -392,20 +416,26 @@ fn player_slots(info: &Info) -> Function {
     let mut b = Vec::new();
     for (i, p) in info.players.iter().enumerate() {
         b.push(Stmt::call("SetPlayerStartLocation", vec![player(p), Expr::int(i)]));
-        // Fixed (1), not "random but fixed" (2): Blizzard's maps, whatever
-        // the map's flag.
-        if p.fixed_start == 1 {
+        // The low bit alone, whatever the map's flag (worldedit.exe
+        // 0x5CD4A0): 1 and 3, not 2.
+        if p.fixed_start & 1 != 0 {
             b.push(Stmt::call("ForcePlayerStartLocation", vec![player(p), Expr::int(i)]));
         }
         b.push(Stmt::call("SetPlayerColor", vec![player(p), Expr::call("ConvertPlayerColor", vec![Expr::int(p.number)])]));
         let race = RACES.get(p.race as usize).copied().unwrap_or(RACES[0]);
         b.push(Stmt::call("SetPlayerRacePreference", vec![player(p), Expr::var(race)]));
-        // Reign of Chaos's World Editor (`war3map.w3i` 18) lets every race
-        // be chosen.
-        let selectable = info.version < 25 || p.race == 0 || info.flags & FIXED_PLAYER_SETTINGS == 0;
+        // Its race the player's choice: the next bit, of a map whose
+        // players' settings are fixed.
+        let selectable = info.flags & FIXED_PLAYER_SETTINGS == 0 || p.fixed_start & 2 != 0;
         b.push(Stmt::call("SetPlayerRaceSelectable", vec![player(p), Expr::bool(selectable)]));
         let controller = CONTROLLERS.get(p.kind as usize).copied().unwrap_or(CONTROLLERS[0]);
         b.push(Stmt::call("SetPlayerController", vec![player(p), Expr::var(controller)]));
+        // One to be rescued: by every user.
+        if p.kind == RESCUABLE {
+            for q in info.players.iter().filter(|q| q.kind == USER) {
+                b.push(Stmt::call("SetPlayerAlliance", vec![player(p), player(q), Expr::var("ALLIANCE_RESCUABLE"), Expr::bool(true)]));
+            }
+        }
     }
     function("InitCustomPlayerSlots", b)
 }
@@ -413,7 +443,8 @@ fn player_slots(info: &Info) -> Function {
 /// The forces: teams, and what their players share.
 fn teams(info: &Info) -> Function {
     let mut b = Vec::new();
-    for (f, force) in info.forces.iter().enumerate() {
+    // A force of no players isn't counted.
+    for (f, force) in info.forces.iter().filter(|f| f.players != 0).enumerate() {
         let members: Vec<&w3i_rs::Player> =
             info.players.iter().filter(|p| (0..32).contains(&p.number) && force.players & (1 << p.number) != 0).collect();
         for p in &members {
@@ -444,26 +475,24 @@ fn teams(info: &Info) -> Function {
 /// Whether any start location prefers another near it: else World Editor
 /// writes no `InitAllyPriorities`.
 fn has_ally_priorities(info: &Info) -> bool {
-    info.players.iter().any(|p| info.players.iter().any(|q| q.number != p.number && (0..32).contains(&q.number) && (p.ally_high | p.ally_low) & (1 << q.number) != 0))
+    info.players.iter().any(|p| info.players.iter().any(|q| (0..12).contains(&q.number) && (p.ally_high | p.ally_low) & (1 << q.number) != 0))
 }
 
 /// Whom each start location prefers near it (whatever the flag "modify
 /// ally priorities" says: World Editor writes them all the same).
 fn ally_priorities(info: &Info) -> Function {
-    let players = &info.players;
-    let bit = |mask: u32, q: &w3i_rs::Player| (0..32).contains(&q.number) && mask & (1 << q.number) != 0;
     let mut b = Vec::new();
-    for (i, p) in players.iter().enumerate() {
-        let near: Vec<(usize, &str)> = players
-            .iter()
-            .enumerate()
-            .filter(|(j, _)| *j != i)
-            .filter_map(|(j, q)| {
+    for (i, p) in info.players.iter().enumerate() {
+        // By the players' numbers; itself counted, though not written
+        // (worldedit.exe 0x5CD4A0).
+        let near: Vec<(usize, &str)> = (0..12)
+            .filter_map(|n| {
+                let slot = info.players.iter().position(|q| q.number == n)?;
                 // Both set: low (Blizzard's Monolith).
-                if bit(p.ally_low, q) {
-                    Some((j, "MAP_LOC_PRIO_LOW"))
-                } else if bit(p.ally_high, q) {
-                    Some((j, "MAP_LOC_PRIO_HIGH"))
+                if p.ally_low & (1 << n) != 0 {
+                    Some((slot, "MAP_LOC_PRIO_LOW"))
+                } else if p.ally_high & (1 << n) != 0 {
+                    Some((slot, "MAP_LOC_PRIO_HIGH"))
                 } else {
                     None
                 }
@@ -473,8 +502,8 @@ fn ally_priorities(info: &Info) -> Function {
             continue;
         }
         b.push(Stmt::call("SetStartLocPrioCount", vec![Expr::int(i), Expr::int(near.len())]));
-        for (k, (j, prio)) in near.iter().enumerate() {
-            b.push(Stmt::call("SetStartLocPrio", vec![Expr::int(i), Expr::int(k), Expr::int(j), Expr::var(*prio)]));
+        for (k, (slot, prio)) in near.iter().filter(|(slot, _)| *slot != i).enumerate() {
+            b.push(Stmt::call("SetStartLocPrio", vec![Expr::int(i), Expr::int(k), Expr::int(*slot), Expr::var(*prio)]));
         }
     }
     function("InitAllyPriorities", b)
@@ -515,6 +544,10 @@ fn setting_up(info: &Info, game: &GameData) -> Vec<Stmt> {
             vec![Expr::int(f.style), coord(f.start_z), coord(f.end_z), Expr::real(f.density, 3), c(f.color[2]), c(f.color[1]), c(f.color[0])],
         ));
     }
+    if info.flags & WATER_TINT != 0 {
+        let w = info.water_color;
+        b.push(Stmt::call("SetWaterBaseColor", w.iter().map(|&v| Expr::int(v)).collect()));
+    }
     // The map's weather, over the whole map (the camera's bounds, its
     // margins and the bounds' complements: left, right, bottom, top).
     if info.weather != w3i_rs::Rawcode::NONE && info.weather.to_int() != 0 {
@@ -527,10 +560,6 @@ fn setting_up(info: &Info, game: &GameData) -> Vec<Stmt> {
         );
         b.push(Stmt::set("we", Expr::call("AddWeatherEffect", vec![rect, rawcode(info.weather)])));
         b.push(Stmt::call("EnableWeatherEffect", vec![Expr::var("we"), Expr::bool(true)]));
-    }
-    if info.flags & WATER_TINT != 0 {
-        let w = info.water_color;
-        b.push(Stmt::call("SetWaterBaseColor", w.iter().map(|&v| Expr::int(v)).collect()));
     }
     let tileset = info.tileset as char;
     // None named: the tileset's.
@@ -621,7 +650,7 @@ fn regions(r: &w3r_rs::Regions, editor: u32, terrain: Option<&w3e_rs::Terrain>) 
             // editor between them changed it not known: after 6030 taken
             // as 6052's.
             let (cx, cy) = (g.left + w / 2.0, g.bottom + h / 2.0);
-            let z = match terrain.filter(|_| editor > 6030).and_then(|t| t.ground_z(cx, cy)) {
+            let z = match terrain.filter(|_| editor > 6030).and_then(|t| t.ramped_z(cx, cy)) {
                 Some(z) => z,
                 None => w / 2.0,
             };
@@ -635,7 +664,9 @@ fn regions(r: &w3r_rs::Regions, editor: u32, terrain: Option<&w3e_rs::Terrain>) 
 /// The sounds (`gg_snd_<name>`, as the file names them): music a string,
 /// its file; any other made (`CreateSound`), with its label's settings
 /// when it's one of the game's (`SetSoundParamsFromLabel`), how long it
-/// plays, and each setting the file gives (not World Editor's "default").
+/// plays, and each setting the file gives that isn't the label's (not World
+/// Editor's "default"; worldedit.exe 0x5CE450): of a pair, the label's goes
+/// with the one given.
 fn sounds(s: &w3s_rs::Sounds, game: &GameData, duration: &dyn Fn(&str) -> Option<u32>) -> (Function, Vec<Global>) {
     use w3s_rs::{DEFAULT_INT, DEFAULT_REAL, LOOPING, MUSIC, SOUND_3D, STOP_OUT_OF_RANGE};
     let mut b = Vec::new();
@@ -676,27 +707,39 @@ fn sounds(s: &w3s_rs::Sounds, game: &GameData, duration: &dyn Fn(&str) -> Option
         if let Some(ms) = duration(&snd.file) {
             b.push(Stmt::call("SetSoundDuration", vec![me(), Expr::int(ms)]));
         }
-        // Without a label, channel, volume and pitch are written whatever
-        // they are, "default" too (-1, 4294967296.0).
+        // Without a label all are written, "default" too (-1,
+        // 4294967296.0).
         let own = label.is_none();
-        if own || snd.channel != DEFAULT_INT {
+        let params = label.and_then(|l| game.sound_params.get(l));
+        let other = |v: f32, of: Option<f32>| real(v) && of.is_none_or(|of| (v - of).abs() >= f32::EPSILON * 2.0);
+        if own || snd.channel != DEFAULT_INT && other(snd.channel as f32, params.map(|p| p.channel)) {
             b.push(Stmt::call("SetSoundChannel", vec![me(), Expr::int(snd.channel)]));
         }
-        if own || snd.volume != DEFAULT_INT {
+        if own || snd.volume != DEFAULT_INT && other(snd.volume as f32, params.map(|p| p.volume)) {
             b.push(Stmt::call("SetSoundVolume", vec![me(), Expr::int(snd.volume)]));
         }
-        if own || real(snd.pitch) {
+        if own || other(snd.pitch, params.map(|p| p.pitch)) {
             b.push(Stmt::call("SetSoundPitch", vec![me(), coord(snd.pitch)]));
         }
         if snd.flags & SOUND_3D != 0 {
-            if real(snd.min_distance) && real(snd.max_distance) {
-                b.push(Stmt::call("SetSoundDistances", vec![me(), coord(snd.min_distance), coord(snd.max_distance)]));
+            // Several at once, if any is another and none is unknown: each
+            // given, or the label's.
+            let outside_volume = if snd.cone_outside_volume == DEFAULT_INT { DEFAULT_REAL } else { snd.cone_outside_volume as f32 };
+            let set = |values: &[f32], of: Option<&[f32]>| -> Option<Vec<f32>> {
+                let of = |i: usize| of.map(|o| o[i]);
+                let any = own || values.iter().enumerate().any(|(i, &v)| other(v, of(i)));
+                let all: Option<Vec<f32>> = values.iter().enumerate().map(|(i, &v)| if real(v) || own { Some(v) } else { of(i) }).collect();
+                all.filter(|_| any)
+            };
+            if let Some(v) = set(&[snd.min_distance, snd.max_distance], params.map(|p| &p.distances[..2])) {
+                b.push(Stmt::call("SetSoundDistances", vec![me(), coord(v[0]), coord(v[1])]));
             }
-            if real(snd.distance_cutoff) {
-                b.push(Stmt::call("SetSoundDistanceCutoff", vec![me(), coord(snd.distance_cutoff)]));
+            if let Some(v) = set(&[snd.distance_cutoff], params.map(|p| &p.distances[2..])) {
+                b.push(Stmt::call("SetSoundDistanceCutoff", vec![me(), coord(v[0])]));
             }
-            if real(snd.cone_inside) && real(snd.cone_outside) && snd.cone_outside_volume != DEFAULT_INT {
-                b.push(Stmt::call("SetSoundConeAngles", vec![me(), coord(snd.cone_inside), coord(snd.cone_outside), Expr::int(snd.cone_outside_volume)]));
+            if let Some(v) = set(&[snd.cone_inside, snd.cone_outside, outside_volume], params.map(|p| &p.cone[..])) {
+                let volume = if real(v[2]) { v[2] as i32 } else { DEFAULT_INT };
+                b.push(Stmt::call("SetSoundConeAngles", vec![me(), coord(v[0]), coord(v[1]), Expr::int(volume)]));
             }
             if real(snd.cone_x) && real(snd.cone_y) && real(snd.cone_z) {
                 b.push(Stmt::call("SetSoundConeOrientation", vec![me(), coord(snd.cone_x), coord(snd.cone_y), coord(snd.cone_z)]));
