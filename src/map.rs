@@ -363,10 +363,10 @@ fn config(info: &Info) -> Function {
         Stmt::call("SetPlayers", vec![Expr::int(players.len())]),
         Stmt::call("SetTeams", vec![Expr::int(players.len())]),
     ];
-    // The map's own placement for one user's slot alone (a single player
-    // map), whatever its forces: so in 176 maps of 176.
-    let single = players.iter().filter(|p| p.kind == USER).count() == 1;
-    let placement = if single { "MAP_PLACEMENT_USE_MAP_SETTINGS" } else { "MAP_PLACEMENT_TEAMS_TOGETHER" };
+    // The teams together for two users' slots or more, else the map's own
+    // placement, whatever its forces (worldedit.exe 1.26a, 0x5CC940).
+    let many = players.iter().filter(|p| p.kind == USER).count() > 1;
+    let placement = if many { "MAP_PLACEMENT_TEAMS_TOGETHER" } else { "MAP_PLACEMENT_USE_MAP_SETTINGS" };
     b.push(Stmt::call("SetGamePlacement", vec![Expr::var(placement)]));
     for (i, p) in players.iter().enumerate() {
         b.push(Stmt::call("DefineStartLocation", vec![Expr::int(i), coord(p.start_x), coord(p.start_y)]));

@@ -160,4 +160,6 @@ fn the_placement_by_how_many_users() {
     assert!(!of(&[1, 1, 2], CUSTOM_FORCES, ALLIED));
     assert!(of(&[1, 2, 2], CUSTOM_FORCES, ALLIED));
     assert!(of(&[1], 0, 0));
+    assert!(of(&[2, 2], 0, 0));
+    assert!(of(&[], 0, 0));
 }
