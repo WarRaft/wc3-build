@@ -340,9 +340,9 @@ Shape isn't built into JASS yet").
       whatever the map's flag); a race chosen when it's random, the
       players' settings aren't fixed, or the map is Reign of Chaos's
       (`war3map.w3i` 18); a start location's priority "low" when it's
-      both. The game's placement (`MAP_PLACEMENT_USE_MAP_SETTINGS`) only
-      with forces of the map's own none of which is allied, else teams
-      together.
+      both. The game's placement: `MAP_PLACEMENT_USE_MAP_SETTINGS` when
+      one slot alone is a user's, whatever the forces, else teams together
+      (26 custom maps and 150 melee ones, all so).
   - `end`: `RunInitializationTriggers`, the triggers of map
     initialization run once every `main` has.
 

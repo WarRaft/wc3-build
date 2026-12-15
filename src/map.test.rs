@@ -144,3 +144,20 @@ fn a_sound_s_own_label() {
     let out = crate::jass::build(&start(&map, &game).unwrap()).unwrap();
     assert!(out.contains("call SetSoundParamsFromLabel(gg_snd_Pact, \"DeathPactTarget\")"), "{out}");
 }
+
+/// Cursed War's: two forces not allied, six users: teams together; one
+/// user among computers: the map's settings, its forces allied or not.
+#[test]
+fn the_placement_by_how_many_users() {
+    let of = |kinds: &[i32], flags: u32, force: u32| {
+        let players = kinds.iter().enumerate().map(|(n, k)| w3i_rs::Player { number: n as i32, kind: *k, ..Default::default() }).collect();
+        let forces = vec![w3i_rs::Force { flags: force, players: !0, ..Default::default() }];
+        let info = Info { flags, players, forces, ..Default::default() };
+        let out = crate::jass::build(&crate::ir::Module { functions: vec![config(&info)], ..Default::default() }).unwrap();
+        out.contains("SetGamePlacement(MAP_PLACEMENT_USE_MAP_SETTINGS)")
+    };
+    assert!(!of(&[1, 1, 1, 1, 1, 1], CUSTOM_FORCES, 0));
+    assert!(!of(&[1, 1, 2], CUSTOM_FORCES, ALLIED));
+    assert!(of(&[1, 2, 2], CUSTOM_FORCES, ALLIED));
+    assert!(of(&[1], 0, 0));
+}

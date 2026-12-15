@@ -239,6 +239,8 @@ fn collect_sets(body: &[Stmt], out: &mut std::collections::HashSet<String>) {
 }
 
 const RACES: [&str; 5] = ["RACE_PREF_RANDOM", "RACE_PREF_HUMAN", "RACE_PREF_ORC", "RACE_PREF_UNDEAD", "RACE_PREF_NIGHTELF"];
+/// A player's kind: a user.
+const USER: i32 = 1;
 const CONTROLLERS: [&str; 5] = ["MAP_CONTROL_USER", "MAP_CONTROL_USER", "MAP_CONTROL_COMPUTER", "MAP_CONTROL_NEUTRAL", "MAP_CONTROL_RESCUABLE"];
 
 /// Flags of `war3map.w3i` (`w3i_rs::FLAGS`).
@@ -361,10 +363,10 @@ fn config(info: &Info) -> Function {
         Stmt::call("SetPlayers", vec![Expr::int(players.len())]),
         Stmt::call("SetTeams", vec![Expr::int(players.len())]),
     ];
-    // The map's own placement only when its forces are its own and none is
-    // allied (Blizzard's 108 maps: one is so).
-    let own = info.flags & CUSTOM_FORCES != 0 && info.forces.iter().all(|f| f.flags & ALLIED == 0);
-    let placement = if own { "MAP_PLACEMENT_USE_MAP_SETTINGS" } else { "MAP_PLACEMENT_TEAMS_TOGETHER" };
+    // The map's own placement for one user's slot alone (a single player
+    // map), whatever its forces: so in 176 maps of 176.
+    let single = players.iter().filter(|p| p.kind == USER).count() == 1;
+    let placement = if single { "MAP_PLACEMENT_USE_MAP_SETTINGS" } else { "MAP_PLACEMENT_TEAMS_TOGETHER" };
     b.push(Stmt::call("SetGamePlacement", vec![Expr::var(placement)]));
     for (i, p) in players.iter().enumerate() {
         b.push(Stmt::call("DefineStartLocation", vec![Expr::int(i), coord(p.start_x), coord(p.start_y)]));
