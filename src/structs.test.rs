@@ -1188,6 +1188,16 @@ endlibrary
     build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
 }
 
+/// A function's name where an integer goes: its number, as JassHelper
+/// (Newka's `BigBoomClone( BigBoomClone )`: `call BigBoomClone((38))`); a
+/// variable of the name is the variable.
+#[test]
+fn a_function_s_name_is_a_number() {
+    let src = "// vJASS\nfunction F takes integer id returns nothing\nendfunction\nfunction G takes nothing returns nothing\n    call F(F)\nendfunction\nfunction H takes integer F returns nothing\n    call G()\n    call BJDebugMsg(I2S(F))\nendfunction\n";
+    let out = build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(out.contains("call F(1)") && out.contains("I2S(F__l)"), "{out}");
+}
+
 /// A static method's `local Parent this`: a bare name is the struct the
 /// method is of, as JassHelper's implicit `this` finds it.
 #[test]

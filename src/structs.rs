@@ -2019,6 +2019,10 @@ impl Cx<'_> {
                 let object = self.bare_method(&name).expect("checked");
                 self.expr(Expr::Method(Box::new(MethodCall { object, name, args })), line, errors)
             }
+            // A function's name alone where no function interface is wanted
+            // (`call F(F)`, of an integer): its number, as JassHelper puts
+            // it, of its own prototype.
+            Expr::Var(n) if self.type_of_var(&n).is_none() && self.params.contains_key(&n) => (Expr::int(self.pointers.number(&format!("#{n}"), &n)), Some("integer".into())),
             Expr::Var(n) => {
                 let t = self.type_of_var(&n);
                 (Expr::Var(n), t)
