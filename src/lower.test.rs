@@ -104,6 +104,11 @@ fn a_triggers_init_its_code_hasnt_isnt_called() {
     let triggers = "trigger gg_trg_Lock = null\ntrigger gg_trg_Other = null\nfunction main takes nothing returns nothing\n    call InitTrig_Lock()\n    call InitTrig_Other()\nendfunction\n";
     let out = built(&[("t.j", triggers), ("c.j", code)]);
     assert!(out.contains("call InitTrig_Other()") && !out.contains("InitTrig_Lock"), "{out}");
+    // As Extract Triggers writes them: in InitCustomTriggers; one commented out.
+    let code = format!("{code}/*\nfunction InitTrig_Off takes nothing returns nothing\nendfunction\n*/\n");
+    let triggers = "function InitCustomTriggers takes nothing returns nothing\n    call InitTrig_Lock()\n    call InitTrig_Off()\n    call InitTrig_Other()\nendfunction\nfunction main takes nothing returns nothing\n    call InitCustomTriggers()\nendfunction\n";
+    let out = built(&[("t.j", triggers), ("c.j", &code)]);
+    assert!(out.contains("call InitTrig_Other()") && !out.contains("InitTrig_Lock") && !out.contains("InitTrig_Off"), "{out}");
 }
 
 /// vJASS as real libraries write it (three-corridors).

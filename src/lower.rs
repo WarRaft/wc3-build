@@ -24,7 +24,8 @@
 //! - **`%`**: `ModuloInteger(a, b)`, `ModuloReal` when a side is a real
 //!   literal.
 //! - A trigger's `InitTrig_<name>` that no code has (custom text that's a
-//!   scope or a library) isn't called, as JassHelper does.
+//!   scope or a library, its own commented out) isn't called, in `main` or
+//!   `InitCustomTriggers`, as JassHelper does.
 //!
 //! Structs, interfaces, modules and members are lowered next (they need
 //! the types); until then the JASS output says what's left.
@@ -309,7 +310,7 @@ pub fn lower_for(m: &Module, game: &[Signature], classes: bool) -> Result<Module
     // that's a scope or a library, with an initializer of its own): not
     // called, as JassHelper does.
     let defined: HashSet<String> = m.functions.iter().map(|f| f.sig.name.clone()).collect();
-    for f in m.functions.iter_mut().filter(|f| f.sig.name == "main") {
+    for f in m.functions.iter_mut().filter(|f| matches!(f.sig.name.as_str(), "main" | "InitCustomTriggers")) {
         f.body.retain(|s| !matches!(s, Stmt::Call { call, .. } if call.name.starts_with("InitTrig_") && call.args.is_empty() && !defined.contains(&call.name)));
     }
     // What `//! loaddata` made: after the structs and libraries are set up.
