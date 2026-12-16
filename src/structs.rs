@@ -163,6 +163,26 @@ impl Dynamic {
 }
 
 impl Types {
+    /// Does a function taking `takes`, giving `returns`, fit the function
+    /// interface `sig`? A struct's or an interface's is an integer here.
+    fn fits(&self, takes: &[String], returns: Option<&str>, sig: &Signature) -> bool {
+        let same = |a: &str, b: &str| a == b || [a, b].iter().all(|t| *t == "integer" || self.infos.contains_key(*t) || self.functions.contains_key(*t));
+        takes.len() == sig.params.len()
+            && takes.iter().zip(&sig.params).all(|(a, b)| same(a, &b.ty))
+            && match (returns, sig.returns.as_deref()) {
+                (Some(a), Some(b)) => same(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+    }
+
+    /// The function interface `i` is run as: the first by name of those
+    /// taking and returning the same, so they share its triggers.
+    fn run_as(&self, i: &str) -> String {
+        let of = |s: &Signature| (s.params.iter().map(|p| p.ty.clone()).collect::<Vec<_>>(), s.returns.clone());
+        let (takes, returns) = of(&self.functions[i]);
+        self.functions.iter().filter(|(_, s)| self.fits(&takes, returns.as_deref(), s)).map(|(n, _)| n.clone()).min().unwrap_or_else(|| i.to_string())
+    }
+
     /// The index space of `t`'s family.
     fn space_of(&self, t: &str) -> i64 {
         self.space.get(self.root(t)).copied().unwrap_or(DEFAULT_SIZE)
@@ -1227,11 +1247,10 @@ fn dispatcher(m: &mut Module, types: &Types, root: &str, name: &str, setup: &mut
 fn function_pointers(m: &mut Module, types: &Types, pointers: &Pointers, setup: &mut Vec<Stmt>) {
     let o = Origin::file("the build");
     let runs = pointers.runs.borrow();
-    for (i, list) in pointers.functions.borrow().iter() {
-        // A prototype no interface has (a function's name given
-        // unvalidated): nothing calls its functions through it.
-        let Some(sig) = types.functions.get(i) else { continue };
-        let (evaluate, execute) = runs.get(i).copied().unwrap_or_default();
+    let functions = pointers.functions.borrow();
+    // An interface nothing runs needs no triggers.
+    for (i, &(evaluate, execute)) in runs.iter() {
+        let sig = &types.functions[i];
         let triggers = format!("wcb__fit_{i}");
         let arg = |k: usize| format!("wcb__fia_{i}_{k}");
         let ret = format!("wcb__fir_{i}");
@@ -1266,12 +1285,14 @@ fn function_pointers(m: &mut Module, types: &Types, pointers: &Pointers, setup: 
             f.sig.params = params.clone();
             m.functions.push(f);
         }
-        for (k, name) in list.iter().enumerate() {
+        // Every function given that fits it, whichever way it was given: a
+        // number kept in an integer, or another interface's, still calls it.
+        for (k, p) in functions.iter().enumerate().filter(|(_, p)| types.fits(&p.takes, p.returns.as_deref(), sig)) {
             let number = k + 1;
-            let call = Call { name: name.clone(), args: (0..sig.params.len()).map(|j| Expr::var(arg(j))).collect() };
+            let call = Call { name: p.name.clone(), args: (0..sig.params.len()).map(|j| Expr::var(arg(j))).collect() };
             let at = || Expr::Index(triggers.clone(), Box::new(Expr::int(number)));
             setup.push(Stmt::set_at(triggers.clone(), Expr::int(number), Expr::call("CreateTrigger", vec![])));
-            if evaluate || !execute {
+            if evaluate {
                 let thunk = format!("wcb__fithunk_{i}_{number}");
                 let mut body = vec![match sig.returns {
                     Some(_) => Stmt::set(ret.clone(), Expr::Call(call.clone())),
@@ -1368,25 +1389,33 @@ struct Cx<'a> {
     pointers: &'a Pointers,
 }
 
-/// Function interfaces' functions taken (`I.f`), and how they're run.
+/// A function taken as a value: its name, what it takes and returns.
+struct Pointer {
+    name: String,
+    takes: Vec<String>,
+    returns: Option<String>,
+}
+
+/// The functions taken as values (`I.f`, `f`), and how function interfaces
+/// are run.
 #[derive(Default)]
 struct Pointers {
-    /// Each interface's functions, by their numbers (from 1).
-    functions: RefCell<BTreeMap<String, Vec<String>>>,
+    /// The functions by their numbers (from 1): one number a function in
+    /// the whole map, whatever interface it's given to.
+    functions: RefCell<Vec<Pointer>>,
     /// Each interface's runs: `.evaluate`, `.execute`.
     runs: RefCell<BTreeMap<String, (bool, bool)>>,
 }
 
 impl Pointers {
-    /// `f`'s number in `i`.
-    fn number(&self, i: &str, f: &str) -> usize {
+    /// `f`'s number.
+    fn number(&self, f: &str, takes: &[String], returns: Option<&str>) -> usize {
         let mut all = self.functions.borrow_mut();
-        let list = all.entry(i.to_string()).or_default();
-        match list.iter().position(|g| g == f) {
+        match all.iter().position(|g| g.name == f) {
             Some(k) => k + 1,
             None => {
-                list.push(f.to_string());
-                list.len()
+                all.push(Pointer { name: f.to_string(), takes: takes.to_vec(), returns: returns.map(str::to_string) });
+                all.len()
             }
         }
     }
@@ -1631,21 +1660,13 @@ impl Cx<'_> {
             }
             _ => return None,
         };
-        // A struct is an integer here (its number).
-        let same = |a: &str, b: &str| a == b || [a, b].iter().all(|t| *t == "integer" || self.types.infos.contains_key(*t) || self.types.functions.contains_key(*t));
-        let fits = |sig: &Signature| takes.len() == sig.params.len() && takes.iter().zip(&sig.params).all(|(a, b)| same(a, &b.ty)) && returns.as_deref().zip(sig.returns.as_deref()).is_none_or(|(a, b)| same(a, b)) && returns.is_some() == sig.returns.is_some();
-        if !fits(sig) {
-            // A function's name alone (`repeater(2.0, double)`, `S.m`): JassHelper
-            // doesn't hold it to the interface ("this will not allow you to
-            // validate the function"): its number is its own prototype's,
-            // an interface's of its kind, else one nothing calls through.
-            if matches!(e, Expr::Var(_) | Expr::Member(..)) {
-                let own = self.types.functions.iter().filter(|(_, s)| fits(s)).map(|(n, _)| n.clone()).min().unwrap_or_else(|| format!("#{f}"));
-                return Some(Expr::int(self.pointers.number(&own, &f)));
-            }
+        // A function's name alone (`repeater(2.0, double)`, `S.m`): JassHelper
+        // doesn't hold it to the interface ("this will not allow you to
+        // validate the function"): its number, which `want` has no trigger of.
+        if !matches!(e, Expr::Var(_) | Expr::Member(..)) && !self.types.fits(&takes, returns.as_deref(), sig) {
             self.error(errors, line, format!("{f} doesn't take and return what the function interface {want} does"));
         }
-        Some(Expr::int(self.pointers.number(want, &f)))
+        Some(Expr::int(self.pointers.number(&f, &takes, returns.as_deref())))
     }
 
     /// `e` lowered where a `want` goes: a function's pointer when `want` is a
@@ -2021,8 +2042,8 @@ impl Cx<'_> {
             }
             // A function's name alone where no function interface is wanted
             // (`call F(F)`, of an integer): its number, as JassHelper puts
-            // it, of its own prototype.
-            Expr::Var(n) if self.type_of_var(&n).is_none() && self.params.contains_key(&n) => (Expr::int(self.pointers.number(&format!("#{n}"), &n)), Some("integer".into())),
+            // it (our numbers are our own, not its).
+            Expr::Var(n) if self.type_of_var(&n).is_none() && self.params.contains_key(&n) => (Expr::int(self.pointers.number(&n, &self.params[&n], self.sigs.get(&n).and_then(|r| r.as_deref()))), Some("integer".into())),
             Expr::Var(n) => {
                 let t = self.type_of_var(&n);
                 (Expr::Var(n), t)
@@ -2059,11 +2080,12 @@ impl Cx<'_> {
             Expr::Call(Call { name, args }) => {
                 let (mut args, have) = self.args(args, line, errors);
                 // A cast: `Data(x)`, `thistype(x)`, of a dynamic array type
-                // (`T(x)`), and back (`integer(x)`).
+                // (`T(x)`), of a function interface (`I(x)`), and back
+                // (`integer(x)`).
                 let cast = if name == "thistype" {
                     self.current.map(String::from)
                 } else {
-                    (self.types.infos.contains_key(&name) || self.types.dynamic.contains_key(&name) || name == "integer").then(|| name.clone())
+                    (self.types.infos.contains_key(&name) || self.types.dynamic.contains_key(&name) || self.types.functions.contains_key(&name) || name == "integer").then(|| name.clone())
                 };
                 if let Some(t) = cast
                     && args.len() == 1
@@ -2131,7 +2153,7 @@ impl Cx<'_> {
                 if params.len() != sig.params.len() || params.iter().zip(&sig.params).any(|(a, b)| proto(a) != proto(&b.ty)) || returns_differ {
                     self.error(errors, line, format!("{i}.{name}: {name} doesn't take and return what {i} does"));
                 }
-                (Expr::int(self.pointers.number(&i, &name)), Some(i))
+                (Expr::int(self.pointers.number(&name, params, self.sigs[&name].as_deref())), Some(i))
             }
             Expr::Member(object, name) => {
                 // `S.typeid`: the struct's type.
@@ -2402,10 +2424,9 @@ impl Cx<'_> {
             let want: Vec<String> = self.types.functions[i].params.iter().map(|p| p.ty.clone()).collect();
             let mut args = self.coerce_args(args, &have, Some(&want));
             args.insert(0, o);
+            // In AngelScript a class isn't an integer: each its own.
+            let i = &if self.classes { i.clone() } else { self.types.run_as(i) };
             let mut runs = self.pointers.runs.borrow_mut();
-            // Called: its caller made, whatever is in it (none, when every
-            // function given was given by its name alone, unvalidated).
-            self.pointers.functions.borrow_mut().entry(i.clone()).or_default();
             let r = runs.entry(i.clone()).or_default();
             return match name.as_str() {
                 "evaluate" => {

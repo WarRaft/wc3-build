@@ -226,10 +226,10 @@ library Test
     let out = jass(&m);
     for part in [
         // A function type: a function interface; an anonymous function as its value.
-        "call Test__Pick(3, 1)",
+        "call Test__Pick(3, 2)",
         "local integer e = 1",
         // An anonymous method: a method taking this, as a pointer; bare members.
-        "set s__Test__abuse_fn[this] = 1",
+        "set s__Test__abuse_fn[this] = 3",
         "call BJDebugMsg(s__Test__abuse_msg[this])",
         // struct[20000], interface[30000]: their index space.
         "if this >= 20000 then",

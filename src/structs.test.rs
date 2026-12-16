@@ -793,7 +793,7 @@ endfunction
     assert!(out.contains("local integer w = s__withpos__create_by_type(2)"), "{out}");
     // A function, a static method, a method of an instance (taking it first) as pointers.
     assert!(out.contains("local real r = repeater3(2.0, 1)"), "{out}");
-    assert!(out.contains("local integer fun = 1\n") && out.contains("local integer each = 1\n"), "{out}");
+    assert!(out.contains("local integer fun = 2\n") && out.contains("local integer each = 3\n"), "{out}");
     assert!(out.contains("call s__try_AAAA(wcb__fia_myFunc_0, wcb__fia_myFunc_1)"), "{out}");
     assert!(out.contains("call s__try_BBBB(wcb__fia_onIt_0)"), "{out}");
     // `.exists`: rectangle has msg from the defaults only, circle its own.
@@ -1196,6 +1196,26 @@ fn a_function_s_name_is_a_number() {
     let src = "// vJASS\nfunction F takes integer id returns nothing\nendfunction\nfunction G takes nothing returns nothing\n    call F(F)\nendfunction\nfunction H takes integer F returns nothing\n    call G()\n    call BJDebugMsg(I2S(F))\nendfunction\n";
     let out = build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(out.contains("call F(1)") && out.contains("I2S(F__l)"), "{out}");
+}
+
+/// Each function taken as a value has a number of its own in the whole map,
+/// and it calls the function through an integer too.
+#[test]
+fn functions_have_their_own_numbers() {
+    let src = "// vJASS\nfunction interface I takes integer x returns nothing\nfunction A takes integer x returns nothing\nendfunction\nfunction B takes integer x returns nothing\nendfunction\nfunction R takes real x returns nothing\nendfunction\nfunction T takes nothing returns nothing\n    local integer i = B\n    call A(A)\n    call A(R)\n    call A(B)\n    call I(i).evaluate(5)\nendfunction\n";
+    let out = build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(out.contains("integer i = 1") && out.contains("call A(2)") && out.contains("call A(3)") && out.contains("call A(1)"), "{out}");
+    // I's triggers: A's and B's, not R's, which takes something else.
+    assert!(out.contains("set wcb__fit_I[1]") && out.contains("set wcb__fit_I[2]") && !out.contains("set wcb__fit_I[3]"), "{out}");
+    assert!(out.contains("function wcb__fithunk_I_1 takes nothing returns boolean\ncall B(wcb__fia_I_0)"), "{out}");
+}
+
+/// Function interfaces of one kind share their triggers.
+#[test]
+fn function_interfaces_of_one_kind_are_run_as_one() {
+    let src = "// vJASS\nstruct S\nendstruct\nfunction interface B takes S s returns nothing\nfunction interface A takes integer x returns nothing\nfunction F takes integer x returns nothing\nendfunction\nfunction T takes nothing returns nothing\n    local A a = A.F\n    local B b = B.F\n    call a.evaluate(1)\n    call b.evaluate(2)\nendfunction\n";
+    let out = build(&[("f.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(out.contains("call wcb__fi_A(a, 1)") && out.contains("call wcb__fi_A(b, 2)") && !out.contains("wcb__fi_B") && !out.contains("wcb__fit_B"), "{out}");
 }
 
 /// A static method's `local Parent this`: a bare name is the struct the

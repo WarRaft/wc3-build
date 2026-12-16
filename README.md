@@ -300,7 +300,11 @@ Shape isn't built into JASS yet").
   `Name`; every call of `Name` but in the targets themselves (a hook
   calling what it hooks would run itself) is a call of it. A target
   taking something else is an error. A function interface `I` is `integer` too: `I.f` is `f`'s
-  number among the functions taken as `I`'s, and `x.evaluate(...)` /
+  number among all the functions taken as values (one number a function
+  in the whole map, our own order, not JassHelper's; a bare `f` where an
+  integer is wanted is it too, as JassHelper has it, so `integer i = f`
+  and `I(i).evaluate()` calls `f`; interfaces taking and returning the same
+  are run as one, the first by name), and `x.evaluate(...)` /
   `x.execute(...)` (`wcb__fi_I`, `wcb__fx_I`) put the arguments into
   `I`'s globals and evaluate or execute the trigger of that number
   (`wcb__fit_I[x]`), which calls the function; a function that doesn't
