@@ -140,7 +140,7 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
         _ => None,
     };
     let classes = angelscript.is_some();
-    let m = crate::lower::lower_for(m, &options.game, classes)?;
+    let m = crate::lower::lower_for(m, &options.game, classes, false)?;
     let errors = m.not_lowered_with(classes);
     if !errors.is_empty() {
         return Err(errors);

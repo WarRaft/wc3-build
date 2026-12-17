@@ -181,7 +181,12 @@ Shape isn't built into JASS yet").
   (`SaveInteger(ht, k, 0, s__R__id(x))`) and comes back
   (`cast<S>(s__R__at(LoadInteger(...)))`); `0` where an object goes is
   `null`, `a == b` of objects `a is b`. Instance 0 is no object:
-  `thistype(0).next` is an error (a static field instead).
+  `thistype(0).next` is an error in AngelScript (a static field
+  instead); in jass-vm's bytecode (`lower_for(.., zero)`) it's
+  `wcb__cast__S(wcb__null()).next`, and a null object's fields are
+  instance 0's (jass-vm: one object per class declaring the field), so
+  vJASS's lists headed by instance 0 run as they do in the game
+  (`instance_zero_is_a_lists_head`).
   `ExecuteFunc(name)` (AngelScript has none) is a call of the function
   named when the name is worked out before the game runs (literals, `+`
   of them, constants of them: `unroll_execute_func`, after lowering, so

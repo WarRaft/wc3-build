@@ -247,16 +247,22 @@ endfunction
     assert_eq!(out, ["9.0 square 0.0 dot", "leaf/node node 5 1 2", "7 1 6", "types", "same", "square gone", "leaf gone", "node gone", "0", "1"]);
 }
 
+/// A null object's field is instance 0's (a variable of the struct set to
+/// 0, as `thistype(0)`); a method dispatched by its class is an error.
 #[test]
-fn a_null_objects_field_is_an_error() {
+fn a_null_objects_stub_method_is_an_error() {
     let vm = Vm::new(
         Rc::new(program(
             "struct A
     integer x
+    stub method m takes nothing returns nothing
+    endmethod
 endstruct
 function main takes nothing returns nothing
     local A a = 0
-    call Print(I2S(a.x))
+    set a.x = 4
+    call Print(I2S(A(0).x))
+    call a.m()
 endfunction
 ",
         )),
@@ -265,6 +271,7 @@ endfunction
     let mut host = Mock::default();
     let mut t = vm.thread(vm.program.function("main").unwrap(), Vec::new(), &mut host);
     assert!(matches!(vm.run(&mut t, &mut host, 1000), Outcome::Fault(jass_vm::vm::Fault::Null { .. })));
+    assert_eq!(host.printed, ["4"]);
 }
 
 #[test]
@@ -780,4 +787,57 @@ endfunction
     assert_eq!(g, ["bj_byInit", "bj_init", "bj_made", "bj_used"]);
     let (f, _) = names("function main takes nothing returns nothing\nlocal string s = \"ByName\"\ncall ExecuteFunc(s)\nendfunction\n");
     assert!(f.contains(&"Unused".to_string()), "{f:?}");
+}
+
+/// vJASS's list whose head is instance 0 (`thistype(0).next`, as most
+/// maps' libraries keep theirs): a null object's fields are instance 0's,
+/// of the class declaring them (a child's `thistype(0)` its parent's).
+#[test]
+fn instance_zero_is_a_lists_head() {
+    let out = printed(
+        r#"
+struct Item
+    thistype next
+    thistype prev
+    integer v
+    static method add takes integer v returns thistype
+        local thistype this = thistype.allocate()
+        set .v = v
+        set .next = thistype(0)
+        set .prev = thistype(0).prev
+        set thistype(0).prev.next = this
+        set thistype(0).prev = this
+        return this
+    endmethod
+    method remove takes nothing returns nothing
+        set .prev.next = .next
+        set .next.prev = .prev
+        call .destroy()
+    endmethod
+    static method list takes nothing returns string
+        local thistype n = thistype(0).next
+        local string s = ""
+        loop
+            exitwhen n == 0
+            set s = s + I2S(n.v) + " "
+            set n = n.next
+        endloop
+        return s
+    endmethod
+endstruct
+struct Special extends Item
+endstruct
+function main takes nothing returns nothing
+    local Item a = Item.add(1)
+    local Item b = Item.add(2)
+    call Item.add(3)
+    call Print(Item.list())
+    call b.remove()
+    call a.remove()
+    call Print(Item.list())
+    call Print(I2S(Special(0).next.v))
+endfunction
+"#,
+    );
+    assert_eq!(out, ["1 2 3 ", "3 ", "3"]);
 }

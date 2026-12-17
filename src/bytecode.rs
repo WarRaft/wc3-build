@@ -643,6 +643,12 @@ impl<'a> Body<'a> {
         if let Some(t) = c.name.strip_prefix("wcb__cast__") {
             let k = self.c.class(t).ok_or_else(|| format!("{t} isn't a struct"))?;
             let [x] = &c.args[..] else { return Err("a cast of one value".into()) };
+            // None of the type (`S(0)`): instance 0's fields are a null's.
+            if matches!(x, Expr::Call(n) if n.name == "wcb__null") {
+                let d = if d == NONE { self.temp(Ty::Object(k)) } else { d };
+                self.emit(Op::Null { d });
+                return Ok(Some(t.into()));
+            }
             let got = self.type_of(x)?.unwrap_or_default();
             if self.c.class(&got).is_none() {
                 return Err(format!("{got} cast to {t}"));
@@ -877,7 +883,7 @@ pub fn files_from(program: &[u8], root: &str) -> Result<Vec<u8>, String> {
 
 /// [`of`]'s program, of the game's `common` and `blizzard` read.
 pub fn compiled(m: &Module, game: &[crate::ir::Signature], common: &Module, blizzard: &Module) -> Result<Program, Vec<Error>> {
-    let mut m = crate::lower::lower_for(m, game, true)?;
+    let mut m = crate::lower::lower_for(m, game, true, true)?;
     let errors = m.not_lowered_with(true);
     if !errors.is_empty() {
         return Err(errors);

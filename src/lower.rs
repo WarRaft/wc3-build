@@ -45,12 +45,14 @@ pub fn lower(m: &Module) -> Result<Module, Vec<Error>> {
 /// [`lower`], with the game's natives and functions (`game`: what a hook
 /// of one takes and gives back).
 pub fn lower_with(m: &Module, game: &[Signature]) -> Result<Module, Vec<Error>> {
-    lower_for(m, game, false)
+    lower_for(m, game, false, false)
 }
 
-/// [`lower_with`]; with `classes` (AngelScript's) structs and interfaces
-/// are kept as classes ([`crate::structs::lower`]).
-pub fn lower_for(m: &Module, game: &[Signature], classes: bool) -> Result<Module, Vec<Error>> {
+/// [`lower_with`]; with `classes` (AngelScript's, jass-vm's) structs and
+/// interfaces are kept as classes ([`crate::structs::lower`]); with
+/// `zero` (jass-vm's) a null object's members are instance 0's, as vJASS's
+/// `S(0).next`.
+pub fn lower_for(m: &Module, game: &[Signature], classes: bool, zero: bool) -> Result<Module, Vec<Error>> {
     let mut m = m.clone();
     let mut errors = Vec::new();
     // `static if`s around declarations first: what they choose takes part
@@ -279,7 +281,7 @@ pub fn lower_for(m: &Module, game: &[Signature], classes: bool) -> Result<Module
         }
         t.owner = Owner::default();
     }
-    let lowered = crate::structs::lower(&mut m, game, classes, &mut errors);
+    let lowered = crate::structs::lower(&mut m, game, classes, zero, &mut errors);
     let struct_inits = lowered.inits;
 
     // Each library's structs' `onInit`s before its initializer; those of

@@ -273,11 +273,12 @@ impl Types {
 /// `wcb__cast__S(s__R__at(i))` where an `S` goes from an integer,
 /// `wcb__cast__S(x)` from a parent; `0` where an object goes is
 /// `wcb__null()`, `a == b` of objects `wcb__same(a, b)`. Instance 0 is no
-/// object: `S(0).x` is an error. A struct `extends array` is no class: its
+/// object: `S(0).x` is an error in AngelScript; with `zero` (jass-vm,
+/// whose null object's fields are instance 0's) it's `wcb__cast__S(wcb__null()).x`. A struct `extends array` is no class: its
 /// fields are arrays and its methods functions, as for JASS. `x.m.execute(...)`
 /// of an object runs `wcb__x_S_m(x, ...)` (made here: it calls `x.m(...)`)
 /// as any function's `.execute`; `x.m.evaluate(...)` is `x.m(...)`.
-pub fn lower(m: &mut Module, game: &[Signature], classes: bool, errors: &mut Vec<Error>) -> Lowered {
+pub fn lower(m: &mut Module, game: &[Signature], classes: bool, zero: bool, errors: &mut Vec<Error>) -> Lowered {
     // A static `operator []` (`[]=`) is apart from the instances' one
     // (`TableArray[16]`, `ta[5]`): `operator static[]`.
     for st in &mut m.structs {
@@ -554,6 +555,7 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, errors: &mut Vec
             sizes: &sizes,
             executed: &executed,
             classes,
+            zero,
             takes: &takes,
             returns: returns.as_deref(),
             types: &types,
@@ -1356,6 +1358,8 @@ fn local_types_integer(body: &mut [Stmt], integer: &dyn Fn(&str) -> bool) {
 struct Cx<'a> {
     /// AngelScript's classes ([`lower`]).
     classes: bool,
+    /// jass-vm's: a null object's members are instance 0's ([`lower`]).
+    zero: bool,
     /// Classes': what every function and native takes.
     takes: &'a HashMap<String, Vec<String>>,
     /// What the function gives back.
@@ -1814,6 +1818,12 @@ impl Cx<'_> {
         }
         let (o, t) = self.expr(object, line, errors);
         if self.classes && o == null_object() {
+            // jass-vm: instance 0's, of the type it's said as.
+            if self.zero
+                && let Some(t) = t.as_ref().filter(|t| self.types.infos.contains_key(*t))
+            {
+                return Some((t.clone(), Some(cast(t, o))));
+            }
             self.error(errors, line, format!("`.{name}` of instance 0, which in AngelScript is no object (null): a static field instead"));
             return None;
         }
