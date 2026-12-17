@@ -329,7 +329,7 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, zero: bool, erro
     let method_info = |me: &Method, owner: &str| MethodInfo {
         is_static: me.is_static,
         returns: me.function.sig.returns.as_ref().map(|r| if r == "thistype" { owner.to_string() } else { r.clone() }),
-        params: me.function.sig.params.clone(),
+        params: me.function.sig.params.iter().map(|p| if p.ty == "thistype" { Param { ty: owner.to_string(), ..p.clone() } } else { p.clone() }).collect(),
         stub: me.stub,
         abstract_: me.abstract_,
         defaults: me.defaults.clone(),

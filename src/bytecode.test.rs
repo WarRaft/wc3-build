@@ -841,3 +841,38 @@ endfunction
     );
     assert_eq!(out, ["1 2 3 ", "3 ", "3"]);
 }
+
+#[test]
+fn a_static_methods_thistype_takes_an_object() {
+    let out = printed(
+        r#"
+module List
+    thistype next
+    static method push takes thistype t returns nothing
+        set t.next = thistype(0).next
+        set thistype(0).next = t
+    endmethod
+endmodule
+struct A
+    integer v
+    implement List
+    static method show takes thistype t returns thistype
+        call Print(I2S(t.v))
+        return t
+    endmethod
+    static method make takes integer v returns thistype
+        local thistype x = thistype.allocate()
+        set x.v = v
+        call thistype.push(x)
+        return show(x)
+    endmethod
+endstruct
+function main takes nothing returns nothing
+    call A.make(4)
+    call A.make(7)
+    call Print(I2S(A(0).next.v) + " " + I2S(A(0).next.next.v))
+endfunction
+"#,
+    );
+    assert_eq!(out, ["4", "7", "7 4"]);
+}
