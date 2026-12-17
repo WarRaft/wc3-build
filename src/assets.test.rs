@@ -100,3 +100,39 @@ fn written() {
     let (new, _) = put(&text, &of(&format!("[model]\ningame=a.mdx\ntextures={t}\n[texture]\nhash={t}\n")));
     assert_eq!(new, format!("// Mine\n[model]\ningame=a.mdx\ntextures={t}\n\n// Second\n[model]\nname=Мой\nhash={h}\n\n[texture]\nhash={t}\n"));
 }
+
+/// A store icon of 64×64: its disabled button where the game asks for it,
+/// half its colour under the classic frame, as its own file's kind; one
+/// of another size has none; a section of that path is read instead.
+#[test]
+fn an_icons_disabled_button() {
+    let dir = std::env::temp_dir().join(format!("wc3-assets-dis-{}", std::process::id()));
+    let kept = Kept(dir.clone());
+    let rgba: Vec<u8> = (0..64 * 64).flat_map(|i| [200, 40, (i % 64) as u8 * 4, 255]).collect();
+    let mut tga = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 64, 0, 32, 8];
+    tga.extend(rgba.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
+    let blp = blp::AnyImage::from_rgba(rgba.clone(), 64, 64).unwrap().encode(&blp::EncodeOptions::Blp { quality: 90, mip_options: None, raw: None }).unwrap();
+    let (t, b, small) = (key_of(&tga).unwrap(), key_of(&blp).unwrap(), key_of(&pixel(3)).unwrap());
+    kept.put(&t, &tga).unwrap();
+    kept.put(&b, &blp).unwrap();
+    kept.put(&small, &pixel(3)).unwrap();
+    let text = format!("[texture]\nhash={t}\n\n[texture]\nname=B\nhash={b}\n\n[texture]\nhash={small}\n\n[texture]\ningame=ReplaceableTextures\\CommandButtons\\BTNFootman.blp\nhash={b}\n\n[texture]\ningame=ReplaceableTextures\\CommandButtonsDisabled\\DISBTNFootman.blp\nhash={t}\n");
+    let (a, issues) = parse(&text);
+    assert_eq!(issues, vec![]);
+    let c = Catalog::new(&a, kept);
+    assert_eq!(disabled_of(&a[0].reference()), format!("ReplaceableTextures\\CommandButtonsDisabled\\DIS{}", a[0].reference()));
+    let dis = |i: usize, ext: &str| format!("{}.{ext}", disabled_of(&a[i].reference()));
+    assert!(c.names().contains(&dis(0, "tga")) && c.names().contains(&dis(1, "blp")));
+    let made = |n: &str| c.make(n, |_| None);
+
+    let img = image::load_from_memory_with_format(&made(&dis(0, "tga")).unwrap().unwrap(), image::ImageFormat::Tga).unwrap().into_rgba8();
+    let (p, l) = (img.get_pixel(32, 32), |c: [u8; 3]| 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32);
+    let sat = |c: &[u8]| *c[..3].iter().max().unwrap() as i32 - *c[..3].iter().min().unwrap() as i32;
+    assert!(sat(&p.0) < sat(&rgba[(32 * 64 + 32) * 4..]) && l([p[0], p[1], p[2]]) < l([200, 40, 128]), "{p:?}");
+    let blp_dis = made(&dis(1, "blp")).unwrap().unwrap();
+    assert_eq!(blp::AnyImage::from_buffer(&blp_dis).unwrap().decode_frame(0).unwrap().dimensions(), (64, 64));
+    assert!(made(&dis(2, "tga")).is_none(), "not a button's size");
+    // Its own disabled one is the section's file.
+    assert_eq!(made("ReplaceableTextures\\CommandButtonsDisabled\\DISBTNFootman.blp").unwrap().unwrap(), tga);
+    std::fs::remove_dir_all(dir).unwrap();
+}

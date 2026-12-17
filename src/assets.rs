@@ -43,6 +43,14 @@
 //!   `bundle:<hash>.<ext>`; the store's textures models name at
 //!   `<key>.<ext>`. wc3-run puts them over the game's files; a
 //!   `compatible=1` build puts them in the map.
+//! - **A store's icon has its disabled button** ([`DISBTN`]): a texture
+//!   of 64×64 (a classic button's) is made one where the game asks for it
+//!   (`ReplaceableTextures\CommandButtonsDisabled\DIS` and its path's
+//!   last part, Game.dll 0x6F320846's `%sDIS%s`): `DISbundle:<hash>`, an
+//!   `ingame=` one's `DISBTN….blp`. Half its colour and the classic
+//!   disabled frame over it, as wc3-rs's `classic` icon set makes them
+//!   (checked against the game's own). A section of that path is read
+//!   instead.
 //! - **A file is checked against its key** as it's kept ([`Kept::put`]):
 //!   a model's bytes' SHA-256, a texture's first mip (blp-rs `key`).
 
@@ -294,11 +302,49 @@ pub fn references(text: &[u8]) -> BTreeSet<String> {
     out
 }
 
+/// The classic disabled button's frame (64×64): over the icon at half
+/// its colour it darkens the rest to about half, as the game's are.
+/// wc3-rs's `classic` icon set draws its `DISBTN` with it too.
+pub const DISBTN: &[u8] = include_bytes!("disbtn.png");
+
+/// Where the game asks for the disabled button of the icon at `path`.
+pub fn disabled_of(path: &str) -> String {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    format!("ReplaceableTextures\\CommandButtonsDisabled\\DIS{file}")
+}
+
+/// `bytes` (a texture, `ext` its kind) as the disabled button: none if
+/// it isn't a classic button's 64×64; written as `ext` says.
+pub fn disabled_button(bytes: &[u8], ext: &str) -> Option<Result<Vec<u8>, String>> {
+    let img = if ext == "tga" { image::load_from_memory_with_format(bytes, image::ImageFormat::Tga).map(|i| i.into_rgba8()).ok()? } else { blp::AnyImage::from_buffer(bytes).ok()?.decode_frame(0).ok()? };
+    if img.dimensions() != (64, 64) {
+        return None;
+    }
+    let mut out = img;
+    for p in out.pixels_mut() {
+        let l = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+        for c in &mut p.0[..3] {
+            *c = (*c as f32 + (l - *c as f32) * 0.5).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    let frame = image::load_from_memory_with_format(DISBTN, image::ImageFormat::Png).expect("the frame").into_rgba8();
+    image::imageops::overlay(&mut out, &frame, 0, 0);
+    Some(match ext {
+        "tga" => {
+            let mut b = Vec::new();
+            image::codecs::tga::TgaEncoder::new(&mut b).encode(out.as_raw(), 64, 64, image::ExtendedColorType::Rgba8).map(|_| b).map_err(|e| e.to_string())
+        }
+        _ => blp::AnyImage::from_rgba(out.into_raw(), 64, 64).and_then(|i| i.encode(&blp::EncodeOptions::Blp { quality: 90, mip_options: None, raw: None })).map_err(|e| format!("{e:?}")),
+    })
+}
+
 /// How a file is made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Recipe {
     /// A texture as it is.
     Texture(String),
+    /// A texture's disabled button ([`disabled_button`]).
+    Disabled(String),
     /// A model, with these of its textures and emitters' models.
     Model { from: From, textures: Vec<String>, emitters: Vec<String> },
     /// The game's own portrait (the first path) of the game's model (the
@@ -356,6 +402,14 @@ impl Catalog {
                 out.named.insert(k.clone());
             }
         }
+        // The textures' disabled buttons, after all: a section of that
+        // path is read instead.
+        for a in assets.iter().filter(|a| !a.model) {
+            let hash = a.hash.clone().unwrap_or_default();
+            for at in a.ingame.iter().cloned().chain([a.reference()]) {
+                out.add(&disabled_of(&at), Recipe::Disabled(hash.clone()));
+            }
+        }
         out
     }
 
@@ -374,6 +428,7 @@ impl Catalog {
         for (name, r) in self.files.values() {
             match r {
                 Recipe::Texture(k) if name.starts_with(REFERENCE) => out.extend(self.ext(k).map(|e| format!("{name}.{e}"))),
+                Recipe::Disabled(k) if !name.contains('.') => out.extend(self.ext(k).map(|e| format!("{name}.{e}"))),
                 _ => out.push(name.clone()),
             }
         }
@@ -434,7 +489,7 @@ impl Catalog {
         let r = match self.files.get(&name) {
             Some((_, r)) => r,
             None => match self.files.get(stem) {
-                Some((_, r @ Recipe::Texture(k))) if self.ext(k).as_deref() == Some(ext) => r,
+                Some((_, r @ (Recipe::Texture(k) | Recipe::Disabled(k)))) if self.ext(k).as_deref() == Some(ext) => r,
                 _ => return None,
             },
         };
@@ -444,6 +499,10 @@ impl Catalog {
         };
         Some(match r {
             Recipe::Texture(k) => read(&From::of_key(k)),
+            Recipe::Disabled(k) => match read(&From::of_key(k)) {
+                Ok(b) => return disabled_button(&b, &self.ext(k).filter(|_| self.files.get(&name).is_none()).unwrap_or_else(|| ext.to_string())),
+                Err(e) => Err(e),
+            },
             Recipe::Portrait { of, model, textures } => {
                 let bytes = game(of)?;
                 let named = |b: &[u8]| mdx_rs::parse(b).map(|m| mdx_rs::parts::files(&m)).unwrap_or_default();
