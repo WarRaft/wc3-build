@@ -75,6 +75,9 @@ pub fn lower_for(m: &Module, game: &[Signature], classes: bool, zero: bool) -> R
         if let Some(s) = &owner.scope {
             let to = match owner.access {
                 Access::Everyone => name.to_string(),
+                // JassHelper: a public `InitTrig` is `InitTrig_<scope>`, the
+                // trigger's own (the scope written in its trigger).
+                Access::Public if name == "InitTrig" => format!("InitTrig_{s}"),
                 Access::Public => format!("{s}_{name}"),
                 Access::Private => format!("{}__{name}", scopes.path(s)),
             };
@@ -84,7 +87,8 @@ pub fn lower_for(m: &Module, game: &[Signature], classes: bool, zero: bool) -> R
                 let mut outer = scopes.parent.get(s).cloned().flatten();
                 while let Some(o) = outer {
                     if let Some(rel) = s.strip_prefix(&format!("{o}_")) {
-                        declared.insert((o.clone(), format!("{rel}_{name}")), to.clone());
+                        let as_seen = if name == "InitTrig" { format!("InitTrig_{rel}") } else { format!("{rel}_{name}") };
+                        declared.insert((o.clone(), as_seen), to.clone());
                     }
                     outer = scopes.parent.get(&o).cloned().flatten();
                 }

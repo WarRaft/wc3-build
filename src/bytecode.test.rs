@@ -876,3 +876,181 @@ endfunction
     );
     assert_eq!(out, ["4", "7", "7 4"]);
 }
+
+#[test]
+fn a_colon_is_an_element() {
+    let out = printed(r#"
+globals
+    integer array X
+endglobals
+function main takes nothing returns nothing
+    local integer a = 3
+    set a:X = 10
+    set a:X = a:X + 5
+    call Print(I2S(X[3]))
+endfunction
+"#);
+    assert_eq!(out, ["15"]);
+}
+
+#[test]
+fn a_colon_after_any_operand() {
+    let out = printed(r#"
+globals
+    integer array X
+    integer array I
+endglobals
+function f takes nothing returns integer
+    return 2
+endfunction
+function main takes nothing returns nothing
+    set I[1] = 4
+    set X[4] = 7
+    set X[2] = 8
+    call Print(I2S(I[1]:X) + " " + I2S(f():X) + " " + I2S((1+1):X))
+endfunction
+"#);
+    assert_eq!(out, ["7 8 8"]);
+}
+
+#[test]
+fn a_colon_names_an_array_struct() {
+    let out = printed(r#"
+struct D extends array
+    integer v
+endstruct
+function main takes nothing returns nothing
+    local integer i = 5
+    set i:D.v = 9
+    call Print(I2S(D[5].v) + " " + I2S(i:D.v))
+endfunction
+"#);
+    assert_eq!(out, ["9 9"]);
+}
+
+#[test]
+fn a_colon_after_a_member() {
+    let out = printed(r#"
+globals
+    integer array X
+endglobals
+struct S
+    integer i = 6
+    method go takes nothing returns nothing
+        set this.i:X = 11
+        call Print(I2S(X[6]) + " " + I2S(.i:X) + " " + I2S(i:X))
+    endmethod
+endstruct
+function main takes nothing returns nothing
+    call S.create().go()
+endfunction
+"#);
+    assert_eq!(out, ["11 11 11"]);
+}
+
+#[test]
+fn scopes_initializers_run() {
+    let out = printed(r#"
+scope A initializer Init
+    globals
+        private integer N = 3
+    endglobals
+    private function Init takes nothing returns nothing
+        call Print("A " + I2S(N))
+    endfunction
+endscope
+scope B initializer Init
+    private function Init takes nothing returns nothing
+        call Print("B")
+    endfunction
+endscope
+function main takes nothing returns nothing
+endfunction
+"#);
+    assert_eq!(out, ["A 3", "B"]);
+}
+
+#[test]
+fn scopes_public_nested_and_prefix() {
+    let out = printed(r#"
+library L
+    scope A
+        globals
+            private integer N = 4
+        endglobals
+        public function display takes nothing returns nothing
+            call Print(I2S(N))
+        endfunction
+    endscope
+    scope B
+        globals
+            public integer N = 5
+        endglobals
+        public function display takes nothing returns nothing
+            call Print(I2S(N))
+        endfunction
+    endscope
+    function nestedDoTest takes nothing returns nothing
+        call B_display()
+        call A_display()
+    endfunction
+endlibrary
+scope Outer
+    public function f takes nothing returns nothing
+        call Print("f")
+    endfunction
+    function g takes nothing returns nothing
+        call f()
+        call Outer_f()
+        call ExecuteFunc(SCOPE_PREFIX + "f")
+    endfunction
+endscope
+function main takes nothing returns nothing
+    set L_B_N = -4
+    call nestedDoTest()
+    call L_A_display()
+    call g()
+endfunction
+"#);
+    assert_eq!(out, ["-4", "4", "4", "f", "f", "f"]);
+}
+
+#[test]
+fn a_scopes_keyword_and_private_struct() {
+    let out = printed(r#"
+scope S initializer Init
+    private keyword N
+    private struct P
+        integer x = 2
+    endstruct
+    private function get takes nothing returns integer
+        return N
+    endfunction
+    globals
+        private integer N = 7
+    endglobals
+    private function Init takes nothing returns nothing
+        call Print(I2S(get()) + " " + I2S(P.create().x))
+    endfunction
+endscope
+function main takes nothing returns nothing
+endfunction
+"#);
+    assert_eq!(out, ["7 2"]);
+}
+
+#[test]
+fn a_scopes_public_inittrig_is_the_triggers() {
+    let out = printed(r#"
+scope Spell
+    public function InitTrig takes nothing returns nothing
+        call Print("init")
+    endfunction
+endscope
+function main takes nothing returns nothing
+    call InitTrig_Spell()
+    call ExecuteFunc("InitTrig_Spell")
+endfunction
+"#);
+    assert_eq!(out, ["init", "init"]);
+}
