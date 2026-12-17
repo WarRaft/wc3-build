@@ -31,7 +31,7 @@
 //! - **The map names an asset `bundle:<hash>`** ([`Asset::reference`]):
 //!   the SHA-256 of all it says but its `name`. So the same thing is there
 //!   once, on every computer called the same, and may be renamed freely;
-//!   changed, it's another thing. A model's is written with `.mdl`
+//!   changed, it's another thing. A model's is written with `.mdx`
 //!   ([`Asset::path`]): the game's effects open none without it.
 //! - **The game's own portrait** of a model of the game's follows it
 //!   without a word: what's replaced in the model is in the portrait.
@@ -132,10 +132,10 @@ impl Asset {
     }
 
     /// [`reference`](Self::reference) as a field of the map's data takes
-    /// it: a model's with `.mdl`, the game opens none without it but a
+    /// it: a model's with `.mdx`, the game opens none without it but a
     /// unit's (AddSpecialEffect, a missile ...); a texture's as it is.
     pub fn path(&self) -> String {
-        self.reference() + if self.model { ".mdl" } else { "" }
+        self.reference() + if self.model { ".mdx" } else { "" }
     }
 
     /// The game's path it's read at in place of the game's file, if it is.
