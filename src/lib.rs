@@ -2,6 +2,7 @@
 //! code ([`ir`]), the game's JASS made of it ([`jass`]). See the README.
 
 pub mod angelscript;
+pub mod assets;
 pub mod bytecode;
 pub mod audio;
 pub mod compare;

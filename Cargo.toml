@@ -25,6 +25,12 @@ w3e-rs = { path = "../w3e-rs" }
 w3abdhqtu-rs = { path = "../w3abdhqtu-rs" }
 # The VM wc3-run runs a map's code in: its bytecode (`bytecode`).
 jass-vm = { path = "../jass-vm" }
+# A map's assets (`assets`): its file, models dressed, files checked by
+# their keys.
+bni-rs = { path = "../bni-rs" }
+mdx-rs = { path = "../mdx-rs" }
+blp = { path = "../blp-rs", default-features = false }
+sha2 = "0.10"
 
 [dev-dependencies]
 # The Lua a build writes, read back.

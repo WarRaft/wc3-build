@@ -25,6 +25,7 @@ wc3-mcp's `jass_build`.
   | `lua`, `angelscript`, `bytecode` | other outputs |
   | `inline`, `dead_code`, `string_hash`, `uglify` | `[build]` options |
   | `map`, `placed`, `tables`, `objects`, `audio`, `resource` | the map's own part of its script (as World Editor writes it) |
+  | `assets` | a map's `assets.bni`: the site's models and textures it uses, made into its files (website-rs README "Asset store") |
   | `whole` | a map's whole script (`whole::script`) |
   | `compare` | two scripts compared by what they do (`wc3 check-we`: a build's and World Editor's) |
 
