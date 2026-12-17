@@ -29,8 +29,8 @@ jass-vm = { path = "../jass-vm" }
 # their keys.
 bni-rs = { path = "../bni-rs" }
 mdx-rs = { path = "../mdx-rs" }
-# Writing BLP (`encode`: libjpeg-turbo): a store icon's disabled button.
-blp = { path = "../blp-rs", default-features = false, features = ["encode"] }
+# A store icon's disabled button written as a BLP (as ijl15.dll writes).
+blp = { path = "../blp-rs", default-features = false }
 image = { version = "0.25.8", default-features = false, features = ["png", "tga"] }
 sha2 = "0.10"
 
