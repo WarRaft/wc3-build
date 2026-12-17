@@ -1,72 +1,75 @@
 //! A map's assets (`assets.bni`; website-rs README "Asset store"): the
-//! models and textures of the site's store the map uses, each at a path
-//! of the map's, known by their keys. Read the same by the editor, the
-//! build and the launcher: what's here.
+//! models and textures it uses beside the game's, read the same by the
+//! editor, the build and wc3-run: what's here.
 //!
 //! ```text
-//! // The path the map names (object data, triggers) is the section's.
-//! [Units\Orc\BladeMasterB.mdx]
-//! post = 6b22…                   // where it was taken (its author, a newer one)
-//! model = 3f9a….mdx              // the store's, by its key
-//! 0 = e41b….blp                  // its places, as in a post's <bundle>
-//! 1 = Textures\Clouds8x8.blp     // the game's own: by its path, the player's
-//! 2 = ?gone.blp                  // missing: the name the model asks for
-//! e0 = 77aa….mdx                 // an emitter's model,
-//! e0.0 = e41b….blp               //   dressed too
-//! portrait = 51c0….mdx           // Units\Orc\BladeMasterB_Portrait.mdx
-//! portrait.0 = e41b….blp
+//! [model]                          // the game's: not downloaded, read
+//! name=Jaina in blue               // with these textures
+//! ingame=Units\Human\Jaina\Jaina.mdx
+//! textures=e41b…,,
 //!
-//! [ReplaceableTextures\CommandButtons\BTNBladeMasterB.blp]
-//! texture = 5d20….blp
+//! [model]                          // the store's: downloaded
+//! name=Knight Paul
+//! hash=3f9a…
+//! textures=e41b…,,77aa…            // a model's textures, in its order
+//! portrait=51c0…                   // (or a path of the game's)
+//! portrait_textures=e41b…
+//!
+//! [texture]
+//! name=Paul's icon
+//! hash=5d20…
 //! ```
 //!
-//! - **A value** is a file of the store's (`<key>.<ext>`, the key 64 hex
-//!   digits), a path of the game's files, or `?name`. The game's files
-//!   are never named by keys: nobody gives them out, each player has them.
-//! - **A model of the game's** (`model = Units\…\X.mdx`) stays dressed as
-//!   the game has it but for the places said; the store's has no paths in
-//!   it: a place not said is empty.
-//! - **In the game** a texture is at `<key>.<ext>`, from the root; an
-//!   emitter's model at a key of what it is and wears: so one model under
-//!   two sections is two to the game, its files once.
+//! - **`ingame` or `hash`** is where the model is from: the player's own
+//!   game, or the store's file of that key (64 hex digits). A hash of one
+//!   of the game's files ([`game_path`]) is the game's too: nothing of the
+//!   game's is ever downloaded.
+//! - **`textures=`** by the model's places, in its order; an empty one is
+//!   as the model has it (a store's model has none: a team's colour, one
+//!   missing). `emitters=` the same for its emitters' models: a hash, or
+//!   `bundle:…` of another section.
+//! - **The map names an asset `bundle:<hash>`** ([`Asset::reference`]):
+//!   the SHA-256 of all it says but its `name`. So the same thing is there
+//!   once, on every computer called the same, and may be renamed freely;
+//!   changed, it's another thing. A model's is written with `.mdl`
+//!   ([`Asset::path`]): the game's effects open none without it.
+//! - **The game's own portrait** of a model of the game's follows it
+//!   without a word: what's replaced in the model is in the portrait.
+//! - **Without `name`, `ingame` is read so wherever it's used**: the
+//!   game's own Jaina in other textures. A `[texture]` with `ingame` and
+//!   `hash`: that texture of the game's, for every model.
+//! - **In the game** ([`Catalog`]) a model is at `bundle:<hash>.mdx`, its
+//!   portrait at `bundle:<hash>_Portrait.mdx`, a texture at
+//!   `bundle:<hash>.<ext>`; the store's textures models name at
+//!   `<key>.<ext>`. wc3-run puts them over the game's files; a
+//!   `compatible=1` build puts them in the map.
 //! - **A file is checked against its key** as it's kept ([`Kept::put`]):
 //!   a model's bytes' SHA-256, a texture's first mip (blp-rs `key`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// Its name in the map.
 pub const FILE: &str = "assets.bni";
+/// What an asset's name in the map's data starts with.
+pub const REFERENCE: &str = "bundle:";
 
-/// Which file goes somewhere.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Which {
-    /// The store's: `<key>.<ext>`.
-    Kept(String),
-    /// The game's, by its path.
-    Game(String),
-    /// None yet: the name asked for.
-    Missing(String),
-}
+/// Every texture and model of 1.26a: its key, its path (made by
+/// website-rs examples/game_files).
+pub const GAME_FILES: &str = include_str!("game-files.tsv");
 
-impl Which {
-    fn parse(v: &str) -> Result<Which, &'static str> {
-        if let Some(name) = v.strip_prefix('?') {
-            return Ok(Which::Missing(name.trim().into()));
-        }
-        let Some((stem, ext)) = v.rsplit_once('.') else { return Err("a store's file (its key with .blp, .mdx ...), a path of the game's, or ?name") };
-        if is_key(stem) {
-            return Ok(Which::Kept(format!("{stem}.{ext}").to_ascii_lowercase()));
-        }
-        Ok(Which::Game(v.replace('/', "\\")))
+static GAME_PATHS: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
+    let mut out = HashMap::new();
+    for (key, path) in GAME_FILES.lines().filter_map(|l| l.split_once('\t')) {
+        out.entry(key).or_insert(path);
     }
+    out
+});
 
-    /// The name a model has it by.
-    fn name(&self) -> &str {
-        match self {
-            Which::Kept(n) | Which::Game(n) | Which::Missing(n) => n,
-        }
-    }
+/// The path in the game of the file with this key, if it's the game's.
+pub fn game_path(key: &str) -> Option<&'static str> {
+    GAME_PATHS.get(key).copied()
 }
 
 /// A key: 64 hex digits.
@@ -74,17 +77,90 @@ pub fn is_key(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// A section: what's at a path.
+/// A file's source.
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum From {
+    Key(String),
+    Game(String),
+}
+
+impl From {
+    fn of_key(k: &str) -> From {
+        match game_path(k) {
+            Some(p) => From::Game(p.into()),
+            None => From::Key(k.into()),
+        }
+    }
+}
+
+/// A section.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Asset {
-    pub path: String,
     pub line: usize,
-    pub post: Option<String>,
-    /// Its model or its texture.
-    pub file: Which,
-    pub portrait: Option<Which>,
-    /// The places, as written (`0`, `e0`, `e0.0`, `portrait.0`).
-    pub slots: Vec<(String, Which)>,
+    /// A `[model]`, else a `[texture]`.
+    pub model: bool,
+    pub name: Option<String>,
+    pub ingame: Option<String>,
+    pub hash: Option<String>,
+    /// (Empty: as the model has it.)
+    pub textures: Vec<String>,
+    pub emitters: Vec<String>,
+    /// A key, or a path of the game's.
+    pub portrait: Option<String>,
+    pub portrait_textures: Vec<String>,
+}
+
+impl Asset {
+    /// What the map's data names it by: `bundle:<hash>`, the hash of all
+    /// it says but its name, as lines in this order, what's empty left out.
+    pub fn reference(&self) -> String {
+        let mut said = String::from(if self.model { "model\n" } else { "texture\n" });
+        let list = |l: &[String]| l.join(",").trim_end_matches(',').to_string();
+        for (k, v) in [
+            ("ingame", self.ingame.as_deref().unwrap_or("").to_ascii_lowercase()),
+            ("hash", self.hash.clone().unwrap_or_default()),
+            ("textures", list(&self.textures)),
+            ("emitters", list(&self.emitters)),
+            ("portrait", self.portrait.as_deref().unwrap_or("").to_ascii_lowercase()),
+            ("portrait_textures", list(&self.portrait_textures)),
+        ] {
+            if !v.is_empty() {
+                said += &format!("{k}={v}\n");
+            }
+        }
+        format!("{REFERENCE}{}", sha_hex(said.as_bytes()))
+    }
+
+    /// [`reference`](Self::reference) as a field of the map's data takes
+    /// it: a model's with `.mdl`, the game opens none without it but a
+    /// unit's (AddSpecialEffect, a missile ...); a texture's as it is.
+    pub fn path(&self) -> String {
+        self.reference() + if self.model { ".mdl" } else { "" }
+    }
+
+    /// The game's path it's read at in place of the game's file, if it is.
+    pub fn in_place(&self) -> Option<&str> {
+        self.ingame.as_deref().filter(|_| self.name.is_none() || !self.model)
+    }
+
+    /// As it's written.
+    pub fn text(&self) -> String {
+        let mut out = String::from(if self.model { "[model]\n" } else { "[texture]\n" });
+        for (k, v) in [
+            ("name", self.name.clone()),
+            ("ingame", self.ingame.clone()),
+            ("hash", self.hash.clone()),
+            ("textures", Some(self.textures.join(","))),
+            ("emitters", Some(self.emitters.join(","))),
+            ("portrait", self.portrait.clone()),
+            ("portrait_textures", Some(self.portrait_textures.join(","))),
+        ] {
+            if let Some(v) = v.filter(|v| v.contains(|c| c != ',')) {
+                out += &format!("{k}={v}\n");
+            }
+        }
+        out
+    }
 }
 
 /// `assets.bni` read, and what's wrong in it (a line, why): a section
@@ -94,209 +170,316 @@ pub fn parse(text: &str) -> (Vec<Asset>, Vec<(usize, String)>) {
     let mut issues = Vec::new();
     for s in &bni_rs::parse_text(text).sections {
         match section(s) {
-            Ok(a) if out.iter().any(|o| o.path.eq_ignore_ascii_case(&a.path)) => issues.push((s.line, format!("[{}] is there twice: the first is taken", a.path))),
-            Ok(a) => out.push(a),
+            Ok(a) => match out.iter().find(|o| o.reference() == a.reference()) {
+                Some(o) => issues.push((s.line, format!("the same as {} (line {})", label(o), o.line))),
+                None => out.push(a),
+            },
             Err(e) => issues.push(e),
         }
     }
     (out, issues)
 }
 
+/// What it's called in a list.
+pub fn label(a: &Asset) -> String {
+    a.name.clone().or(a.ingame.clone()).or(a.hash.as_ref().map(|h| h[..8].to_string())).unwrap_or_default()
+}
+
 fn section(s: &bni_rs::ast::Section) -> Result<Asset, (usize, String)> {
-    let path = s.name.text.trim().replace('/', "\\");
-    let ext = ext_of(&path);
-    let model = ext == "mdx";
-    if !model && !matches!(ext.as_str(), "blp" | "tga" | "dds") {
-        return Err((s.line, format!("[{path}]: a path of the map's: a model's (.mdx) or a texture's (.blp .tga .dds)")));
+    let kind = s.name.text.trim();
+    if kind != "model" && kind != "texture" {
+        return Err((s.line, format!("[{kind}]: a section is [model] or [texture]")));
     }
-    let (mut file, mut portrait, mut post, mut slots) = (None, None, None, Vec::<(String, Which)>::new());
+    let mut a = Asset { line: s.line, model: kind == "model", ..Default::default() };
     for item in &s.items {
         let Some(key) = item.key.as_ref().map(|k| k.text.trim().to_string()) else { continue };
         let value = item.value_text().trim().to_string();
-        let bad = |why: &str| Err((item.line, format!("`{key} = {value}`: {why}")));
-        if key == "post" {
-            post = Some(value).filter(|v| !v.is_empty());
-            continue;
-        }
-        let which = match Which::parse(&value) {
-            Ok(w) => w,
-            Err(e) => return bad(e),
-        };
+        let bad = |why: &str| Err((item.line, format!("{key}={value}: {why}")));
+        let hash = |v: &str| is_key(v).then(|| v.to_ascii_lowercase());
+        let path = |v: &str| v.replace('/', "\\");
+        let textures = || -> Option<Vec<String>> { value.split(',').map(str::trim).map(|v| if v.is_empty() { Some(String::new()) } else { hash(v) }).collect() };
         match key.as_str() {
-            "model" if model => file = Some(which),
-            "texture" if !model => {
-                if ext_of(which.name()) != ext {
-                    return bad(&format!("not a .{ext}, as the path is: the game reads a file as its name says"));
+            "name" => a.name = Some(value).filter(|v| !v.is_empty()),
+            "ingame" => {
+                let e = ext_of(&value);
+                if if a.model { e != "mdx" } else { !matches!(e.as_str(), "blp" | "tga") } {
+                    return bad(if a.model { "a path of the game's with .mdx" } else { "a path of the game's with .blp or .tga" });
                 }
-                file = Some(which);
+                a.ingame = Some(path(&value));
             }
-            "portrait" if model => portrait = Some(which),
-            k if model && is_place(k) => {
-                if slots.iter().any(|(p, _)| p == k) {
-                    return bad("this place twice");
+            "hash" => match hash(&value) {
+                Some(h) => a.hash = Some(h),
+                None => return bad("a file's hash: 64 hex digits"),
+            },
+            "textures" | "portrait_textures" if a.model => match textures() {
+                Some(l) if key == "textures" => a.textures = l,
+                Some(l) => a.portrait_textures = l,
+                None => return bad("hashes by commas, in the model's order; an empty one is as the model has it"),
+            },
+            "emitters" if a.model => {
+                let l: Option<Vec<String>> = value.split(',').map(str::trim).map(|v| if v.is_empty() || v.strip_prefix(REFERENCE).is_some_and(is_key) { Some(v.to_string()) } else { hash(v) }).collect();
+                match l {
+                    Some(l) => a.emitters = l,
+                    None => return bad("hashes (or bundle:…) by commas, by the model's emitters"),
                 }
-                slots.push((key, which));
             }
-            _ if model => return bad("not post, model, portrait or a place (0, e0, portrait.0)"),
-            _ => return bad("not post or texture"),
+            "portrait" if a.model => match hash(&value) {
+                Some(h) => a.portrait = Some(h),
+                None if ext_of(&value) == "mdx" => a.portrait = Some(path(&value)),
+                None => return bad("a file's hash, or a path of the game's with .mdx"),
+            },
+            _ => return bad(if a.model { "not name, ingame, hash, textures, emitters, portrait or portrait_textures" } else { "not name, ingame or hash" }),
         }
     }
-    let Some(file) = file else { return Err((s.line, format!("[{path}] has no {}", if model { "model=" } else { "texture=" }))) };
-    if portrait.is_none() && slots.iter().any(|(p, _)| p.starts_with("portrait.")) {
-        return Err((s.line, format!("[{path}]: the portrait's places, but no portrait=")));
-    }
-    Ok(Asset { path, line: s.line, post, file, portrait, slots })
+    let wrong = match (a.model, &a.ingame, &a.hash) {
+        (true, None, None) => "a model is the game's (ingame=) or a downloaded one (hash=)",
+        (true, Some(_), Some(_)) => "ingame= or hash=, not both: a model is from one place",
+        (false, _, None) => "a texture has its hash=",
+        _ => return Ok(a),
+    };
+    Err((s.line, wrong.into()))
 }
 
 fn ext_of(path: &str) -> String {
     path.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
 }
 
-/// Whether it's a place: `0`, `e0`, any after `portrait.`, `e0.`.
-fn is_place(s: &str) -> bool {
-    let n = |p: &str| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit());
-    let inner = |p: &str| p.strip_prefix('e').is_some_and(n);
-    let s = s.strip_prefix("portrait.").unwrap_or(s);
-    let (before, last) = s.rsplit_once('.').map_or((None, s), |(b, l)| (Some(b), l));
-    before.is_none_or(|b| b.split('.').all(inner)) && (n(last) || inner(last))
+/// `new` put in `text` (the rest as it is): a thing there already left
+/// so; one read in place of a file of the game's (`in_place`) over the
+/// one there was. The text, and the sections as they are in it now.
+pub fn put(text: &str, new: &[Asset]) -> (String, Vec<Asset>) {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let mut out = Vec::new();
+    for n in new {
+        let (there, _) = parse(&lines.join("\n"));
+        if let Some(o) = there.iter().find(|o| o.reference() == n.reference()) {
+            out.push(o.clone());
+            continue;
+        }
+        let same = |o: &&Asset| o.model == n.model && o.in_place().zip(n.in_place()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+        if let Some(o) = there.iter().find(same) {
+            let from = o.line - 1;
+            let head = |l: &String| l.trim_start().starts_with('[');
+            let mut to = (from + 1..lines.len()).find(|&i| head(&lines[i])).unwrap_or(lines.len());
+            // What's said over the next section is the next one's.
+            while to > from + 1 && (lines[to - 1].trim().is_empty() || lines[to - 1].trim_start().starts_with("//")) {
+                to -= 1;
+            }
+            lines.splice(from..to, n.text().lines().map(String::from));
+        } else {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.extend(n.text().lines().map(String::from));
+        }
+        out.push(n.clone());
+    }
+    (lines.join("\n") + "\n", out)
 }
 
-/// `text` with each section of `new` in the place of its path's, or after
-/// the rest: the others, and what's written about them, as they are.
-pub fn put(text: &str, new: &str) -> String {
-    let head = |l: &str| -> Option<String> {
-        let t = l.trim();
-        Some(t.strip_prefix('[')?.split_once(']')?.0.trim().replace('/', "\\").to_ascii_lowercase())
-    };
-    let mut lines: Vec<String> = text.lines().map(String::from).collect();
-    let new: Vec<&str> = new.lines().map(str::trim_end).collect();
-    let starts: Vec<usize> = (0..new.len()).filter(|&i| head(new[i]).is_some()).collect();
-    for (n, &from) in starts.iter().enumerate() {
-        let to = starts.get(n + 1).copied().unwrap_or(new.len());
-        let mut body: Vec<String> = new[from..to].iter().map(|l| l.to_string()).collect();
-        while body.last().is_some_and(|l| l.is_empty()) {
-            body.pop();
-        }
-        match lines.iter().position(|l| head(l).is_some() && head(l) == head(new[from])) {
-            Some(at) => {
-                let mut end = (at + 1..lines.len()).find(|&i| head(&lines[i]).is_some()).unwrap_or(lines.len());
-                // What's said over the next section is the next one's.
-                while end > at + 1 && (lines[end - 1].trim().is_empty() || lines[end - 1].trim_start().starts_with("//")) {
-                    end -= 1;
-                }
-                lines.splice(at..end, body);
-            }
-            None => {
-                if lines.last().is_some_and(|l| !l.trim().is_empty()) {
-                    lines.push(String::new());
-                }
-                lines.extend(body);
-            }
+/// The assets `text` (a file of the map's data, its script) names:
+/// `bundle:<hash>`, each once.
+pub fn references(text: &[u8]) -> BTreeSet<String> {
+    let start = REFERENCE.as_bytes();
+    let mut out = BTreeSet::new();
+    for i in 0..text.len().saturating_sub(start.len() + 63) {
+        if text[i] == start[0]
+            && text[i..].starts_with(start)
+            && let Ok(key) = std::str::from_utf8(&text[i + start.len()..i + start.len() + 64])
+            && is_key(key)
+        {
+            out.insert(format!("{REFERENCE}{}", key.to_ascii_lowercase()));
         }
     }
-    lines.join("\n") + "\n"
+    out
 }
 
-/// How a file of the map's is made.
+/// How a file is made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Recipe {
-    /// As it is.
-    File(Which),
-    /// A model, a path in each place said.
-    Dressed(Which, Vec<(String, String)>),
+    /// A texture as it is.
+    Texture(String),
+    /// A model, with these of its textures and emitters' models.
+    Model { from: From, textures: Vec<String>, emitters: Vec<String> },
+    /// The game's own portrait (the first path) of the game's model (the
+    /// second) in other textures: those of them it names too.
+    Portrait { of: String, model: String, textures: Vec<String> },
 }
 
 /// What a map's assets are in the game: each file's name, how it's made.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalog {
-    /// By its name in lowercase.
+    /// By its name in lowercase, a texture at `bundle:` without its
+    /// extension (its file's: known once it's here).
     files: BTreeMap<String, (String, Recipe)>,
+    /// The store's textures and models named by those.
+    named: BTreeSet<String>,
+    kept: Kept,
 }
 
 impl Catalog {
-    pub fn new(assets: &[Asset]) -> Catalog {
-        let mut out = Catalog::default();
+    pub fn new(assets: &[Asset], kept: Kept) -> Catalog {
+        let mut out = Catalog { files: BTreeMap::new(), named: BTreeSet::new(), kept };
         for a in assets {
-            if ext_of(&a.path) != "mdx" {
-                out.add(&a.path, Recipe::File(a.file.clone()));
+            let at = a.reference();
+            if !a.model {
+                let hash = a.hash.clone().unwrap_or_default();
+                if let Some(p) = &a.ingame {
+                    out.add(p, Recipe::Texture(hash.clone()));
+                }
+                out.add(&at, Recipe::Texture(hash));
                 continue;
             }
-            let worn = out.worn(&a.slots, "");
-            out.add(&a.path, Recipe::Dressed(a.file.clone(), worn));
-            if let Some(p) = &a.portrait {
-                let worn = out.worn(&a.slots, "portrait.");
-                out.add(&format!("{}_Portrait.mdx", &a.path[..a.path.len() - 4]), Recipe::Dressed(p.clone(), worn));
+            let from = match (&a.ingame, &a.hash) {
+                (Some(p), _) => From::Game(p.clone()),
+                (None, Some(h)) => From::of_key(h),
+                (None, None) => continue,
+            };
+            let model = Recipe::Model { from: from.clone(), textures: a.textures.clone(), emitters: a.emitters.clone() };
+            // Its own, else the game's of the game's model.
+            let said = |from| Some(Recipe::Model { from, textures: a.portrait_textures.clone(), emitters: Vec::new() });
+            let portrait = match (&a.portrait, &from) {
+                (Some(p), _) if is_key(p) => said(From::of_key(p)),
+                (Some(p), _) => said(From::Game(p.clone())),
+                (None, From::Game(p)) if !a.portrait_textures.is_empty() => said(From::Game(portrait_of(p))),
+                (None, From::Game(p)) => Some(Recipe::Portrait { of: portrait_of(p), model: p.clone(), textures: a.textures.clone() }),
+                (None, From::Key(_)) => None,
+            };
+            let in_place = a.in_place().map(String::from);
+            for at in in_place.into_iter().chain([format!("{at}.mdx")]) {
+                out.add(&at, model.clone());
+                if let Some(p) = &portrait {
+                    out.add(&portrait_of(&at), p.clone());
+                }
+            }
+            for k in a.textures.iter().chain(&a.emitters).chain(&a.portrait_textures).filter(|k| is_key(k) && game_path(k).is_none()) {
+                out.named.insert(k.clone());
             }
         }
         out
     }
 
     fn add(&mut self, name: &str, r: Recipe) {
-        self.files.entry(name.to_ascii_lowercase()).or_insert_with(|| (name.to_string(), r));
-    }
-
-    /// The paths in the places right under `part`, the files at them added.
-    fn worn(&mut self, slots: &[(String, Which)], part: &str) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for (place, which) in slots {
-            let Some(at) = place.strip_prefix(part).filter(|p| !p.contains('.')) else { continue };
-            let inner = if at.starts_with('e') { self.worn(slots, &format!("{place}.")) } else { Vec::new() };
-            let name = if inner.is_empty() {
-                if let Which::Kept(n) = which {
-                    self.add(n, Recipe::File(which.clone()));
-                }
-                which.name().to_string()
-            } else {
-                let name = format!("{}.mdx", sha_hex(format!("{}\n{inner:?}", which.name()).as_bytes()));
-                self.add(&name, Recipe::Dressed(which.clone(), inner));
-                name
-            };
-            out.push((at.to_string(), name));
-        }
-        out
+        self.files.entry(lower(name)).or_insert_with(|| (name.to_string(), r));
     }
 
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
     }
 
-    pub fn has(&self, name: &str) -> bool {
-        self.files.contains_key(&lower(name))
-    }
-
-    /// Every file's name.
+    /// Every file's name (the store's not here left out: what they're
+    /// called isn't known yet).
     pub fn names(&self) -> Vec<String> {
-        self.files.values().map(|(n, _)| n.clone()).collect()
+        let mut out: Vec<String> = Vec::new();
+        for (name, r) in self.files.values() {
+            match r {
+                Recipe::Texture(k) if name.starts_with(REFERENCE) => out.extend(self.ext(k).map(|e| format!("{name}.{e}"))),
+                _ => out.push(name.clone()),
+            }
+        }
+        out.extend(self.named.iter().filter_map(|k| self.kept.name(k)));
+        out
     }
 
-    /// The store's files it's made of (`<key>.<ext>`), each once.
-    pub fn kept(&self) -> Vec<String> {
-        self.sources(|w| if let Which::Kept(n) = w { Some(n) } else { None })
+    /// A texture's extension: its file's.
+    fn ext(&self, key: &str) -> Option<String> {
+        match game_path(key) {
+            Some(p) => Some(ext_of(p)),
+            None => self.kept.name(key).map(|n| ext_of(&n)),
+        }
     }
 
-    /// The game's files whose bytes it's made of, by their paths, each
-    /// once (those models only name aren't).
+    /// The store's files it's made of, by their keys, each once.
+    pub fn keys(&self) -> Vec<String> {
+        let mut out = self.named.clone();
+        for (_, r) in self.files.values() {
+            match r {
+                Recipe::Texture(k) if game_path(k).is_none() => out.insert(k.clone()),
+                Recipe::Model { from: From::Key(k), .. } => out.insert(k.clone()),
+                _ => false,
+            };
+        }
+        out.into_iter().collect()
+    }
+
+    /// Those of them not on this computer.
+    pub fn lacks(&self) -> Vec<String> {
+        self.keys().into_iter().filter(|k| self.kept.name(k).is_none()).collect()
+    }
+
+    /// The game's files whose bytes it's made of, by their paths, each once.
     pub fn of_game(&self) -> Vec<String> {
-        self.sources(|w| if let Which::Game(n) = w { Some(n) } else { None })
-    }
-
-    fn sources(&self, of: impl Fn(&Which) -> Option<&String>) -> Vec<String> {
-        let all: std::collections::BTreeSet<String> = self.files.values().filter_map(|(_, Recipe::File(w) | Recipe::Dressed(w, _))| of(w).cloned()).collect();
+        let all: BTreeSet<String> = self
+            .files
+            .values()
+            .flat_map(|(_, r)| match r {
+                Recipe::Texture(k) => game_path(k).map(String::from).into_iter().collect(),
+                Recipe::Model { from: From::Game(p), .. } => vec![p.clone()],
+                Recipe::Portrait { of, model, .. } => vec![of.clone(), model.clone()],
+                _ => Vec::new(),
+            })
+            .collect();
         all.into_iter().collect()
     }
 
-    /// The file `name` made, the store's files from `kept`, the game's by
-    /// `game`. None: not one of these; an error: what it lacks.
-    pub fn make(&self, name: &str, kept: &Kept, game: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Result<Vec<u8>, String>> {
-        let (_, r) = self.files.get(&lower(name))?;
-        let read = |w: &Which| match w {
-            Which::Kept(n) => kept.read(n).ok_or_else(|| format!("{n} isn't downloaded")),
-            Which::Game(n) => game(n).ok_or_else(|| format!("{n} isn't in the game")),
-            Which::Missing(n) => Err(format!("{n} is missing (?{n})")),
+    /// The file `name` made, the game's files by `game`. None: not one of
+    /// these (a portrait the game hasn't: not one either); an error: what
+    /// it lacks.
+    pub fn make(&self, name: &str, game: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Result<Vec<u8>, String>> {
+        let name = lower(name);
+        let (stem, ext) = name.rsplit_once('.')?;
+        if self.named.contains(stem) {
+            return (self.kept.name(stem)? == name).then(|| self.kept.read(stem).ok_or_else(|| format!("{stem} isn't downloaded")));
+        }
+        let r = match self.files.get(&name) {
+            Some((_, r)) => r,
+            None => match self.files.get(stem) {
+                Some((_, r @ Recipe::Texture(k))) if self.ext(k).as_deref() == Some(ext) => r,
+                _ => return None,
+            },
+        };
+        let read = |from: &From| match from {
+            From::Key(k) => self.kept.read(k).ok_or_else(|| format!("{k} isn't downloaded")),
+            From::Game(p) => game(p).ok_or_else(|| format!("{p} isn't in the game")),
         };
         Some(match r {
-            Recipe::File(w) => read(w),
-            Recipe::Dressed(w, worn) => read(w).and_then(|b| dress(&b, worn)),
+            Recipe::Texture(k) => read(&From::of_key(k)),
+            Recipe::Portrait { of, model, textures } => {
+                let bytes = game(of)?;
+                let named = |b: &[u8]| mdx_rs::parse(b).map(|m| mdx_rs::parts::files(&m)).unwrap_or_default();
+                let by: HashMap<String, &String> = named(&game(model).unwrap_or_default())
+                    .into_iter()
+                    .filter_map(|(at, p)| match at {
+                        mdx_rs::parts::Named::Texture(i) => Some((mdx_rs::parts::game_path(&p), textures.get(i).filter(|t| !t.is_empty())?)),
+                        _ => None,
+                    })
+                    .collect();
+                let to: HashMap<_, _> = named(&bytes).into_iter().filter_map(|(at, p)| Some((format!("{at:?}"), self.at(by.get(&mdx_rs::parts::game_path(&p))?)?))).collect();
+                dress(&bytes, |at| to.get(&format!("{at:?}")).cloned())
+            }
+            Recipe::Model { from, textures, emitters } => match read(from) {
+                Err(_) if matches!(from, From::Game(_)) && stem.ends_with("_portrait") => return None,
+                Err(e) => Err(e),
+                Ok(b) => dress(&b, |at| match at {
+                    mdx_rs::parts::Named::Texture(i) => self.at(textures.get(i)?),
+                    mdx_rs::parts::Named::EmitterModel(i) => self.at(emitters.get(i)?),
+                }),
+            },
+        })
+    }
+
+    /// The path a model names `what` by: the game's, the store's
+    /// `<key>.<ext>`, another section's.
+    fn at(&self, what: &str) -> Option<String> {
+        if what.is_empty() {
+            return None;
+        }
+        if what.starts_with(REFERENCE) {
+            return Some(format!("{what}.mdx"));
+        }
+        Some(match game_path(what) {
+            Some(p) => p.into(),
+            None => self.kept.name(what).unwrap_or_else(|| format!("{what}.blp")),
         })
     }
 }
@@ -305,28 +488,38 @@ fn lower(name: &str) -> String {
     name.replace('/', "\\").to_ascii_lowercase()
 }
 
+/// A model's portrait's path, as the game makes it.
+pub fn portrait_of(path: &str) -> String {
+    format!("{}_Portrait.mdx", path.rsplit_once('.').map_or(path, |(s, _)| s))
+}
+
 /// A model with a path in each place said.
-fn dress(bytes: &[u8], worn: &[(String, String)]) -> Result<Vec<u8>, String> {
+fn dress(bytes: &[u8], to: impl Fn(mdx_rs::parts::Named) -> Option<String>) -> Result<Vec<u8>, String> {
     let mut m = mdx_rs::parse(bytes).map_err(|e| format!("not read as a model: {e}"))?;
-    mdx_rs::parts::dress(&mut m, |at| {
-        let at = match at {
-            mdx_rs::parts::Named::Texture(i) => i.to_string(),
-            mdx_rs::parts::Named::EmitterModel(i) => format!("e{i}"),
-        };
-        worn.iter().find(|(p, _)| *p == at).map(|(_, n)| n.clone())
-    });
+    mdx_rs::parts::dress(&mut m, to);
     m.to_bytes().map_err(|e| format!("not written as a model: {e}"))
 }
 
-fn sha_hex(bytes: &[u8]) -> String {
+/// The SHA-256 of `bytes`, in hex.
+pub fn sha_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What kind of file it is, by its bytes: its extension.
+fn kind(bytes: &[u8]) -> &'static str {
+    match bytes.get(..4) {
+        Some(b"MDLX") => "mdx",
+        Some(b"BLP0" | b"BLP1" | b"BLP2") => "blp",
+        Some(b"DDS ") => "dds",
+        _ => "tga",
+    }
+}
+
 /// The key a file is known by: a model's (without paths) its bytes', a
 /// texture's its first mip's.
-pub fn key_of(ext: &str, bytes: &[u8]) -> Result<String, String> {
-    match ext {
+pub fn key_of(bytes: &[u8]) -> Result<String, String> {
+    match kind(bytes) {
         "mdx" => Ok(sha_hex(bytes)),
         _ => blp::key::texture_key(bytes).map_err(|e| format!("not read as a texture: {e:?}")),
     }
@@ -346,32 +539,32 @@ impl Kept {
         }
     }
 
-    /// Where `<key>.<ext>` is kept; none: not such a name.
-    pub fn path(&self, name: &str) -> Option<PathBuf> {
-        let (key, ext) = name.split_once('.')?;
-        (is_key(key) && !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| self.0.join(&key[..2]).join(&key[2..4]).join(name))
+    fn folder(&self, key: &str) -> Option<PathBuf> {
+        is_key(key).then(|| self.0.join(&key[..2]).join(&key[2..4]))
     }
 
-    pub fn has(&self, name: &str) -> bool {
-        self.path(name).is_some_and(|p| p.is_file())
+    /// `<key>.<ext>`, if it's here.
+    pub fn name(&self, key: &str) -> Option<String> {
+        let dir = self.folder(key)?;
+        ["blp", "mdx", "tga", "dds"].iter().map(|e| format!("{key}.{e}")).find(|n| dir.join(n).is_file())
     }
 
-    pub fn read(&self, name: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.path(name)?).ok()
+    pub fn read(&self, key: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.folder(key)?.join(self.name(key)?)).ok()
     }
 
-    /// `bytes` kept as `<key>.<ext>`, if that's what they are.
-    pub fn put(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let to = self.path(name).ok_or_else(|| format!("{name}: not a file of the store's"))?;
-        let key = key_of(&ext_of(name), bytes).map_err(|e| format!("{name}: {e}"))?;
-        if !name.starts_with(&key) {
-            return Err(format!("{name}: another file was given ({key}): not taken"));
+    /// `bytes` kept as the file `key`, if that's what they are.
+    pub fn put(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+        let dir = self.folder(key).ok_or_else(|| format!("{key}: not a file's hash"))?;
+        let is = key_of(bytes).map_err(|e| format!("{key}: {e}"))?;
+        if is != key {
+            return Err(format!("{key}: another file was given ({is}): not taken"));
         }
         let said = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-        let dir = to.parent().unwrap_or(&self.0);
-        std::fs::create_dir_all(dir).map_err(|e| said(dir, e))?;
+        std::fs::create_dir_all(&dir).map_err(|e| said(&dir, e))?;
         // Whole or not at all, whoever else writes it.
-        let part = to.with_extension(format!("{}.part", std::process::id()));
+        let to = dir.join(format!("{key}.{}", kind(bytes)));
+        let part = dir.join(format!("{key}.{}.part", std::process::id()));
         std::fs::write(&part, bytes).map_err(|e| said(&part, e))?;
         std::fs::rename(&part, &to).map_err(|e| said(&to, e))
     }
