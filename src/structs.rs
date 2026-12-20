@@ -65,12 +65,32 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ir::*;
 
-/// Instances a struct has without a size.
-const DEFAULT_SIZE: i64 = 8191;
+/// The game's arrays as a build has them: the places of one (its
+/// `JASS_MAX_ARRAY_SIZE` but the last element, unsafe in saved games as
+/// JassHelper says: 8191; more in some modified games), and whether a
+/// struct's array members are in one such array (the game's JASS: a family
+/// whose structs have them has as many instances as their elements fit
+/// in, JassHelper's `8191 / size - 1`), else in what has no end (Lua's
+/// tables).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Arrays {
+    pub places: i64,
+    pub limited: bool,
+}
 
-/// The most index space a family or an array can have: 50 of the game's
-/// arrays (JassHelper's is about 408000).
-pub(crate) const MAX_SPACE: i64 = 50 * 8191;
+impl Default for Arrays {
+    fn default() -> Self {
+        Arrays { places: 8191, limited: false }
+    }
+}
+
+impl Arrays {
+    /// The most index space a family or an array can have: 50 of the
+    /// game's arrays (JassHelper's is about 408000).
+    pub fn max_space(self) -> i64 {
+        50 * self.places
+    }
+}
 
 /// A field: its type, whether static, an instance's array's size,
 /// whether an array.
@@ -148,9 +168,10 @@ struct Types {
     functions: HashMap<String, Signature>,
     /// Each family of several (its root): its structs, by their types.
     families: HashMap<String, Vec<String>>,
-    /// Each root's index space (its `[size]`; 8191 without), for every
-    /// struct of its family and its arrays.
+    /// Each root's index space given (its `[size]`), for every struct of
+    /// its family and its arrays.
     space: HashMap<String, i64>,
+    arrays: Arrays,
     /// The dynamic array types (`type T extends E array [size]`).
     dynamic: HashMap<String, Dynamic>,
 }
@@ -193,9 +214,25 @@ impl Types {
         self.functions.iter().filter(|(_, s)| self.fits(&takes, returns.as_deref(), s)).map(|(n, _)| n.clone()).min().unwrap_or_else(|| i.to_string())
     }
 
-    /// The index space of `t`'s family.
+    /// The index space of `t`'s family (instances from 1 below it): its
+    /// root's `[size]`; without one an array's places, and in the game's
+    /// JASS ([`Arrays::limited`]) as many as fit the biggest array member
+    /// of its structs in one array (instance `x`'s elements from `x * k`).
     fn space_of(&self, t: &str) -> i64 {
-        self.space.get(self.root(t)).copied().unwrap_or(DEFAULT_SIZE)
+        let root = self.root(t);
+        if let Some(n) = self.space.get(root) {
+            return *n;
+        }
+        if !self.arrays.limited {
+            return self.arrays.places;
+        }
+        self.arrays.places / self.biggest_array_member(root)
+    }
+
+    /// The biggest size of an instance's array member of the structs of
+    /// `root`'s family (its interface's too), 1 for none.
+    fn biggest_array_member(&self, root: &str) -> i64 {
+        self.infos.values().filter(|i| self.root(&i.name) == root).flat_map(|i| i.fields.values()).filter(|f| !f.1).filter_map(|f| f.2).max().unwrap_or(1)
     }
 }
 
@@ -288,7 +325,7 @@ impl Types {
 /// fields are arrays and its methods functions, as for JASS. `x.m.execute(...)`
 /// of an object runs `wcb__x_S_m(x, ...)` (made here: it calls `x.m(...)`)
 /// as any function's `.execute`; `x.m.evaluate(...)` is `x.m(...)`.
-pub fn lower(m: &mut Module, game: &[Signature], classes: bool, zero: bool, errors: &mut Vec<Error>) -> Lowered {
+pub fn lower(m: &mut Module, game: &[Signature], classes: bool, zero: bool, arrays: Arrays, errors: &mut Vec<Error>) -> Lowered {
     // A static `operator []` (`[]=`) is apart from the instances' one
     // (`TableArray[16]`, `ta[5]`): `operator static[]`.
     for st in &mut m.structs {
@@ -407,15 +444,25 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, zero: bool, erro
             continue;
         }
         match m.const_int(size) {
-            Some(n) if (1..=MAX_SPACE).contains(&n) => {
+            Some(n) if (1..=arrays.max_space()).contains(&n) => {
                 space.insert(name.clone(), n);
             }
-            Some(n) => errors.push(Error { origin: origin.clone(), message: format!("{name}[{n}]: an index space is from 1 to {MAX_SPACE} (50 of the game's arrays)") }),
+            Some(n) => errors.push(Error { origin: origin.clone(), message: format!("{name}[{n}]: an index space is from 1 to {} (50 of the game's arrays)", arrays.max_space()) }),
             None => errors.push(Error { origin: origin.clone(), message: format!("{name}'s index space isn't a number known before the game runs (a literal or a constant)") }),
         }
     }
-    let dynamic = dynamic_arrays(m, errors);
-    let mut types = Types { infos, functions, families: HashMap::new(), space, dynamic };
+    let dynamic = dynamic_arrays(m, arrays, errors);
+    let mut types = Types { infos, functions, families: HashMap::new(), space, arrays, dynamic };
+    // In the game's JASS a family without a size whose array members leave
+    // no room for an instance in one array: an error.
+    if arrays.limited {
+        for s in structs.iter().filter(|s| s.extends.as_deref() != Some("array") && !types.space.contains_key(types.root(&s.name))) {
+            let k = types.biggest_array_member(types.root(&s.name));
+            if types.space_of(&s.name) < 2 && s.fields.iter().any(|f| !f.is_static && f.array.is_some()) {
+                errors.push(Error { origin: s.origin.clone(), message: format!("{}: an array member of size {k} leaves no room for an instance in an array of {} places; give the struct an index space (`struct {}[n]`)", s.name, arrays.places, s.name) });
+            }
+        }
+    }
     // Families of several: an interface's, a struct's with children.
     let mut members: HashMap<String, Vec<String>> = HashMap::new();
     for s in &structs {
@@ -694,13 +741,13 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, zero: bool, erro
     let mut sized: HashMap<String, i64> = HashMap::new();
     for info in types.infos.values() {
         let n = types.space_of(&info.name);
-        if n <= DEFAULT_SIZE {
-            continue;
-        }
         for (f, (_, is_static, k, _)) in &info.fields {
-            if !is_static {
+            if !is_static && n * k.unwrap_or(1) > types.arrays.places {
                 sized.insert(info.field(f), n * k.unwrap_or(1));
             }
+        }
+        if n <= types.arrays.places {
+            continue;
         }
         let root = types.root(&info.name).to_string();
         sized.insert(format!("si__{root}_V"), n);
@@ -860,7 +907,7 @@ fn parent_create<'a>(types: &'a Types, structs: &[Struct], s: &str) -> Option<(&
 
 /// The dynamic array types of `m` (taken out of its types): each one's
 /// storage `s__T` and free list, `s__T_create` and `s__T_destroy`.
-fn dynamic_arrays(m: &mut Module, errors: &mut Vec<Error>) -> HashMap<String, Dynamic> {
+fn dynamic_arrays(m: &mut Module, arrays: Arrays, errors: &mut Vec<Error>) -> HashMap<String, Dynamic> {
     let mut out = HashMap::new();
     let types = std::mem::take(&mut m.types);
     for t in types {
@@ -872,17 +919,17 @@ fn dynamic_arrays(m: &mut Module, errors: &mut Vec<Error>) -> HashMap<String, Dy
             errors.push(Error { origin: t.origin.clone(), message: format!("{}'s size isn't a number known before the game runs (a literal or a constant), from 1", t.name) });
             continue;
         };
-        // All its instances' elements share one storage (8190 places, as
-        // JassHelper's, unless given).
+        // All its instances' elements share one storage (an array's places
+        // but one, 8190 as JassHelper's, unless given).
         let space = match &t.space {
-            Some(e) => match m.const_int(e).filter(|n| (1..=MAX_SPACE).contains(n)) {
+            Some(e) => match m.const_int(e).filter(|n| (1..=arrays.max_space()).contains(n)) {
                 Some(n) => n,
                 None => {
-                    errors.push(Error { origin: t.origin.clone(), message: format!("{}'s storage space isn't a number from 1 to {MAX_SPACE} known before the game runs", t.name) });
+                    errors.push(Error { origin: t.origin.clone(), message: format!("{}'s storage space isn't a number from 1 to {} known before the game runs", t.name, arrays.max_space()) });
                     continue;
                 }
             },
-            None => DEFAULT_SIZE - 1,
+            None => arrays.places - 1,
         };
         let max = space / size;
         if max < 1 {

@@ -883,7 +883,7 @@ pub fn files_from(program: &[u8], root: &str) -> Result<Vec<u8>, String> {
 
 /// [`of`]'s program, of the game's `common` and `blizzard` read.
 pub fn compiled(m: &Module, game: &[crate::ir::Signature], common: &Module, blizzard: &Module) -> Result<Program, Vec<Error>> {
-    let mut m = crate::lower::lower_for(m, game, true, true)?;
+    let mut m = crate::lower::lower_for(m, game, true, true, crate::structs::Arrays::default())?;
     let errors = m.not_lowered_with(true);
     if !errors.is_empty() {
         return Err(errors);

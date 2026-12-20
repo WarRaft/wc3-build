@@ -38,7 +38,7 @@ const METHOD_MARK: &str = "\u{0}method";
 pub const PREFIX: &str = "wcb__";
 
 /// How a build makes its JASS.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Options {
     /// Shorter names ([`crate::uglify`]): everything the game doesn't need
     /// as it is renamed `a`, `b` ...
@@ -68,6 +68,33 @@ pub struct Options {
     /// game's; the game's JASS made declares those it calls (the game
     /// loads `common.ai` only for AI scripts).
     pub ai_natives: Vec<Signature>,
+    /// The elements of one of the game's arrays, its `JASS_MAX_ARRAY_SIZE`
+    /// ([`ARRAY_SIZE`]; more in some modified games). The last one is
+    /// left unused (unsafe in saved games, as JassHelper says): an array
+    /// sized past the rest is split ([`split_big_arrays`]), and a family
+    /// of structs without a size whose structs have array members has as
+    /// many instances as their elements fit in the rest
+    /// ([`crate::structs::Arrays`]). The game's JASS only: Lua's and
+    /// AngelScript's arrays have no end.
+    pub array_size: i64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            uglify: false,
+            game: Vec::new(),
+            script: Script::default(),
+            inline: false,
+            dead_code: false,
+            string_hash: false,
+            common_j: String::new(),
+            blizzard_j: String::new(),
+            game_types: Default::default(),
+            ai_natives: Vec::new(),
+            array_size: ARRAY_SIZE,
+        }
+    }
 }
 
 /// The language a build writes the script in (`[build] script=`).
@@ -140,7 +167,9 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
         _ => None,
     };
     let classes = angelscript.is_some();
-    let m = crate::lower::lower_for(m, &options.game, classes, false)?;
+    // A struct's array members in one of the game's arrays: the game's JASS.
+    let arrays = crate::structs::Arrays { places: options.array_size - 1, limited: options.script.jass() };
+    let m = crate::lower::lower_for(m, &options.game, classes, false, arrays)?;
     let errors = m.not_lowered_with(classes);
     if !errors.is_empty() {
         return Err(errors);
@@ -190,10 +219,11 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
         let (f, g) = crate::dead_code::dead_code(&mut m);
         notes.push(format!("dead_code: {f} function(s) and {g} global(s) nothing uses left out"));
     }
-    // The game's arrays have 8191 places; Lua's and AngelScript's none.
+    // The game's arrays have 8191 places (more in some modified games);
+    // Lua's and AngelScript's no end.
     if options.script.jass() {
         let mut errors = Vec::new();
-        split_big_arrays(&mut m, &mut errors);
+        split_big_arrays(&mut m, options.array_size - 1, &mut errors);
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -292,23 +322,25 @@ fn game_scripts(options: &Options) -> Result<(crate::angelscript::Common, Module
     Ok((crate::angelscript::Common::of(&common), blizzard))
 }
 
-/// The places of one of the game's arrays (JassHelper's: 8191, the last
-/// index being unsafe in saved games).
-pub const ARRAY_PLACES: i64 = 8191;
+/// The elements of one of the game's arrays (its `JASS_MAX_ARRAY_SIZE`),
+/// [`Options::array_size`] unless given.
+pub const ARRAY_SIZE: i64 = 8192;
 
-/// Each global array sized past [`ARRAY_PLACES`] (a sized array, a struct
+/// Each global array sized past `places` (the places of one of the
+/// game's: [`Options::array_size`] but the last; a sized array, a struct
 /// with more index space, a 2D or dynamic array's storage) made of several
-/// of the game's: `a`, `a__1`, `a__2` ... of `ARRAY_PLACES` each, read
+/// of the game's: `a`, `a__1`, `a__2` ... of `places` each, read
 /// through `wcb__ag_a(i)` and set through `wcb__as_a(i, v)` (first among
 /// the functions), each choosing its array by `i`, as JassHelper does.
-fn split_big_arrays(m: &mut Module, errors: &mut Vec<Error>) {
+fn split_big_arrays(m: &mut Module, places: i64, errors: &mut Vec<Error>) {
+    let max = crate::structs::Arrays { places, limited: true }.max_space();
     let mut big: HashMap<String, (String, i64)> = HashMap::new();
     for g in m.globals.iter().filter(|g| g.array) {
         let Some(size) = &g.size else { continue };
         match m.const_int(size) {
-            Some(n) if n > crate::structs::MAX_SPACE => errors.push(Error { origin: g.origin.clone(), message: format!("{}[{n}]: an array has at most {} places (50 of the game's)", g.name, crate::structs::MAX_SPACE) }),
-            Some(n) if n > ARRAY_PLACES => {
-                big.insert(g.name.clone(), (g.ty.clone(), (n + ARRAY_PLACES - 1) / ARRAY_PLACES));
+            Some(n) if n > max => errors.push(Error { origin: g.origin.clone(), message: format!("{}[{n}]: an array has at most {max} places (50 of the game's)", g.name) }),
+            Some(n) if n > places => {
+                big.insert(g.name.clone(), (g.ty.clone(), (n + places - 1) / places));
             }
             Some(_) => {}
             None => errors.push(Error { origin: g.origin.clone(), message: format!("{}'s size isn't a number known before the game runs (a literal or a constant)", g.name) }),
@@ -330,8 +362,8 @@ fn split_big_arrays(m: &mut Module, errors: &mut Vec<Error>) {
             m.globals.push(g);
         }
         // `i` in the array `c`, from its start.
-        let at = |c: i64| if c == 0 { Expr::var("i") } else { Expr::binary(Expr::var("i"), BinOp::Sub, Expr::int(c * ARRAY_PLACES)) };
-        let below = |c: i64| Expr::binary(Expr::var("i"), BinOp::Lt, Expr::int((c + 1) * ARRAY_PLACES));
+        let at = |c: i64| if c == 0 { Expr::var("i") } else { Expr::binary(Expr::var("i"), BinOp::Sub, Expr::int(c * places)) };
+        let below = |c: i64| Expr::binary(Expr::var("i"), BinOp::Lt, Expr::int((c + 1) * places));
         let mut get = Vec::new();
         let mut set = Vec::new();
         for c in 0..*k {

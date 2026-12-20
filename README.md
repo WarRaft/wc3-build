@@ -280,7 +280,12 @@ Shape isn't built into JASS yet").
   a static one the global `s__S_f`; a method the function `s__S_m`,
   `this` first; an allocator but for `extends array` (a free list,
   `si__S_F`, `si__S_I`, `si__S_V`: `s__S__allocate` gives back the last
-  instance given back or a new one, none (0) past the size, and sets the
+  instance given back or a new one, none (0) past the size (in the
+  game's JASS, a family without one whose structs have array members:
+  as many as their elements fit in one array, the biggest member's `k`
+  by `this * k + i`, `places / k` but instance 0, as JassHelper's
+  `8191 / k - 1`; an error when none fits; with a size its elements
+  split as any big array; Lua's tables have no end), and sets the
   fields that have a value; `s__S_destroy` runs `onDestroy` and gives it
   back, but not one that isn't taken; `s__S_deallocate` only gives it
   back). `S.create` is the struct's own `create`, else `allocate`;
@@ -569,7 +574,8 @@ first; in AngelScript `wcb__p_S_m` taking its number), `x.m.exists`
 named as a word of AngelScript's (`try`) is written with the build's
 prefix. Then the big ones: more index space than one of the game's
 arrays (sized arrays, `struct X[10000]`, `interface A[20000]`,
-`extends array [20000]`, Zinc's: in JASS split into arrays of 8191 behind
+`extends array [20000]`, Zinc's: in JASS split into arrays of 8191 (`Options::array_size` but
+the last: the game's `JASS_MAX_ARRAY_SIZE`, 8192 unless a modified game has more) behind
 `wcb__ag_a`/`wcb__as_a`, `jass::split_big_arrays`), vJASS's 2D arrays
 (`a[10][20]`, `a[i][j]`, `.width`/`.height`), dynamic arrays (`type T
 extends E array [size(, space)]`: storage `s__T`, a free list,

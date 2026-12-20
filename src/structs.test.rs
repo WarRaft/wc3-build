@@ -1441,3 +1441,58 @@ endfunction
         "{out}"
     );
 }
+
+/// A family without a size whose structs have array members has, in the
+/// game's JASS, as many instances as their elements fit in one array
+/// (JassHelper's `8191 / 32 - 1`: 254); `array_size` gives a modified
+/// game's arrays; a size given, its instances' elements split; in Lua no
+/// end.
+#[test]
+fn array_members_fit_in_an_array() {
+    let src = r#"// vJASS
+struct Signal
+    string array triggers[32]
+    integer count
+endstruct
+struct Child extends Signal
+    integer array more[100]
+endstruct
+struct Many[300]
+    integer array cell[32]
+endstruct
+struct Plain
+    integer x
+endstruct
+function F takes nothing returns nothing
+    local Signal s = Signal.create()
+    local Many m = Many.create()
+    set s.triggers[3] = "a"
+    set m.cell[2] = 1
+endfunction
+"#;
+    let m = module(&[Source { name: "t.j", text: src }]).unwrap();
+    let with = |o: crate::jass::Options| crate::jass::build_with(&m, &o).unwrap_or_else(|e| panic!("{e:?}")).script;
+    let allocate = |out: &str, s: &str| out.lines().skip_while(|l| !l.starts_with(&format!("function s__{s}__allocate"))).find_map(|l| l.trim().strip_prefix("if this >= ").map(|r| r.split(' ').next().unwrap().to_string())).unwrap_or_else(|| panic!("{out}"));
+    // The family's biggest (the child's 100): 8191 / 100 = 81, instances 1 to 80.
+    let out = with(Default::default());
+    as_the_games(&out);
+    assert_eq!(allocate(&out, "Signal"), "81", "{out}");
+    assert_eq!(allocate(&out, "Child"), "81", "{out}");
+    assert_eq!(allocate(&out, "Plain"), "8191", "{out}");
+    // A size given: its elements (300 * 32) split over two arrays.
+    assert_eq!(allocate(&out, "Many"), "300", "{out}");
+    assert!(out.contains("function wcb__as_s__Many_cell takes integer i, integer v returns nothing"), "{out}");
+    // A modified game's arrays of 32768.
+    let out = with(crate::jass::Options { array_size: 32768, ..Default::default() });
+    assert_eq!(allocate(&out, "Signal"), "327", "{out}");
+    assert_eq!(allocate(&out, "Plain"), "32767", "{out}");
+    assert!(!out.contains("wcb__as_s__Many_cell"), "{out}");
+    // Lua's tables have no end.
+    let out = with(crate::jass::Options { script: crate::jass::Script::Lua, ..Default::default() });
+    assert!(out.contains("this >= 8191"), "{out}");
+    assert!(!out.contains(">= 81 "), "{out}");
+    // No room for an instance: an error.
+    let m = module(&[Source { name: "t.j", text: "// vJASS\nstruct Huge\n    integer array a[5000]\nendstruct\n" }]).unwrap();
+    let e = crate::jass::build(&m).unwrap_err();
+    assert_eq!(e.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(), ["Huge: an array member of size 5000 leaves no room for an instance in an array of 8191 places; give the struct an index space (`struct Huge[n]`)"]);
+}

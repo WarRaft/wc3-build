@@ -63,6 +63,9 @@ pub struct Input<'a> {
     /// The program for wc3-run's VM made too ([`crate::bytecode`]: a
     /// map's `[jass] vm=1`).
     pub program: bool,
+    /// The elements of one of the game's arrays
+    /// ([`crate::jass::Options::array_size`]).
+    pub array_size: i64,
 }
 
 /// A piece of code: its name (a `.zn` one is Zinc), its text, and the
@@ -119,7 +122,7 @@ pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
     // AngelScript's: common.j's names in Jass::, what's used of Blizzard.j.
     let scripts = input.script == crate::jass::Script::AngelScript;
     let (common_j, blizzard_j) = if scripts { (common_j, blizzard_j) } else { Default::default() };
-    let built = crate::jass::build_with(&whole, &crate::jass::Options { uglify: input.uglify, inline: input.inline, dead_code: input.dead_code, string_hash: input.string_hash, game, script: input.script, common_j, blizzard_j, game_types, ai_natives })?;
+    let built = crate::jass::build_with(&whole, &crate::jass::Options { uglify: input.uglify, inline: input.inline, dead_code: input.dead_code, string_hash: input.string_hash, game, script: input.script, common_j, blizzard_j, game_types, ai_natives, array_size: input.array_size })?;
     // The program alone in the map: the game's script its declarations.
     let (program, program_problems) = match program {
         Some(p) if jvm => match crate::bytecode::with_script(&p, built.script.as_bytes()) {
