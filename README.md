@@ -253,10 +253,13 @@ Shape isn't built into JASS yet").
   - Initializers run at map initialization, a library's and a struct's
     `onInit` each by `ExecuteFunc` (a thread of its own), a scope's
     called straight (as JassHelper's in Diablo III beta; the others
-    aren't seen in a map yet): first the `onInit`s of structs in no
-    library, then for each library in order its structs' `onInit`s (a
-    module's before its struct's) and its initializer, then the
-    scopes'. They're called right after `InitBlizzard()`, as
+    aren't seen in a map yet). As JassHelper's
+    `jasshelper__initstructs`, before any library's initializer: every
+    module's `onInit`, then every struct's, the structs in JassHelper's
+    order (its text after moving the libraries up: those in a library, a
+    scope in one too, by the libraries' order, then the rest as written;
+    across files "as written" is the files' order, by path); then the
+    libraries' initializers in order, then the scopes'. They're called right after `InitBlizzard()`, as
     JassHelper does (before `InitGlobals` sets the triggers' variables);
     without it, a `main` of their own after the first.
   - A trigger's `InitTrig_<name>` that no code has (custom text that's

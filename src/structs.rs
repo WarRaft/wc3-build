@@ -28,8 +28,8 @@
 //!   has it) straight; `super.m()` the parent's. `S.typeid` is the
 //!   struct's type, `x.getType()` the instance's;
 //! - a module's members are its struct's (`implement`); every static
-//!   `onInit` runs at map initialization, its modules' before the
-//!   struct's;
+//!   `onInit` runs at map initialization, every module's before every
+//!   struct's (JassHelper's order: `crate::lower`);
 //! - a struct's or interface's type is `integer`; `S(x)` and
 //!   `thistype(x)` are `x`; `S[i]` of an array struct (`extends array`,
 //!   without an `operator []`) is `i`;
@@ -126,12 +126,20 @@ impl Info {
     }
 }
 
-/// What lowering the structs gives the rest: the `onInit`s to run, by the
-/// scope each struct is in, and what makes the families' triggers (to
-/// run before them).
+/// What lowering the structs gives the rest: the `onInit`s to run, in
+/// the structs' order, by the scope each struct is in and whether it's a
+/// module's, and what makes the families' triggers (to run before them).
 pub struct Lowered {
-    pub inits: Vec<(Option<String>, String)>,
+    pub inits: Vec<Init>,
     pub setup: Vec<Stmt>,
+}
+
+/// A struct's (or its module's) `onInit`: the scope the struct is in,
+/// the function, whether it's a module's.
+pub struct Init {
+    pub scope: Option<String>,
+    pub function: String,
+    pub module: bool,
 }
 
 struct Types {
@@ -477,17 +485,14 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, zero: bool, erro
         if !info.array && !classes {
             allocator(m, &types, &structs, &interfaces, s);
         }
-        let mut own_inits = 0;
         for me in &s.methods {
             let mut f = me.function.clone();
             let name = &me.function.sig.name;
-            // A module's `onInit` before its struct's.
+            // A module's `onInit` (they all run before any struct's).
             if name.starts_with("onInit__") && me.is_static && f.sig.params.is_empty() {
-                let at = inits.len() - own_inits;
-                inits.insert(at, (s.owner.scope.clone(), info.method(name)));
+                inits.push(Init { scope: s.owner.scope.clone(), function: info.method(name), module: true });
             } else if name == "onInit" && me.is_static && f.sig.params.is_empty() {
-                inits.push((s.owner.scope.clone(), info.method(name)));
-                own_inits += 1;
+                inits.push(Init { scope: s.owner.scope.clone(), function: info.method(name), module: false });
             }
             f.sig.name = info.method(&f.sig.name);
             if class && !me.is_static {

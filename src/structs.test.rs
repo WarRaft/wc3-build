@@ -1377,3 +1377,67 @@ endstruct
     let out = build(&[("p.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(out.contains("set s__P_curTime[this] = s__P_MaxTime * 2"), "{out}");
 }
+
+/// The structs' `onInit`s run as JassHelper's `jasshelper__initstructs`:
+/// before every library's initializer, every module's first, the structs
+/// in a library (a scope in one too) by the libraries' order, then the
+/// rest as written; each in a thread of its own.
+#[test]
+fn on_inits_in_jasshelpers_order() {
+    let src = r#"// vJASS
+struct Top
+    static method onInit takes nothing returns nothing
+    endmethod
+endstruct
+library A initializer InitA requires B
+    struct InA
+        static method onInit takes nothing returns nothing
+        endmethod
+    endstruct
+    scope Inner
+        struct InScope
+            static method onInit takes nothing returns nothing
+            endmethod
+        endstruct
+    endscope
+    private function InitA takes nothing returns nothing
+    endfunction
+endlibrary
+library B initializer InitB
+    module Mod
+        static method onInit takes nothing returns nothing
+        endmethod
+    endmodule
+    struct InB
+        implement Mod
+        static method onInit takes nothing returns nothing
+        endmethod
+    endstruct
+    private function InitB takes nothing returns nothing
+    endfunction
+endlibrary
+struct Last
+    static method onInit takes nothing returns nothing
+    endmethod
+endstruct
+function main takes nothing returns nothing
+    call InitBlizzard()
+endfunction
+"#;
+    let out = build(&[("o.j", src)]).unwrap_or_else(|e| panic!("{e:?}"));
+    let runs: Vec<&str> = out.lines().filter(|l| l.starts_with("call ExecuteFunc(")).collect();
+    assert_eq!(
+        runs,
+        [
+            "call ExecuteFunc(\"s__InB_onInit__Mod\")",
+            "call ExecuteFunc(\"s__InB_onInit\")",
+            "call ExecuteFunc(\"s__InA_onInit\")",
+            "call ExecuteFunc(\"s__InScope_onInit\")",
+            "call ExecuteFunc(\"s__Top_onInit\")",
+            "call ExecuteFunc(\"s__Last_onInit\")",
+            "call ExecuteFunc(\"B__InitB\")",
+            "call ExecuteFunc(\"A__InitA\")",
+        ],
+        "{out}"
+    );
+}

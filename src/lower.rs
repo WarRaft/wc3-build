@@ -13,8 +13,11 @@
 //! - **Initializers** run at map initialization: a library's and a
 //!   struct's `onInit` each in a thread of its own (`ExecuteFunc`), a
 //!   scope's called straight (as JassHelper's in Diablo III beta; the
-//!   others aren't seen in a map yet): the libraries' in the order
-//!   above, then the scopes'. They're called right after
+//!   others aren't seen in a map yet): the structs' first, as
+//!   JassHelper's `jasshelper__initstructs` (every module's, then every
+//!   struct's; those in a library by the libraries' order, then the rest
+//!   as written), then the libraries' in the order above, then the
+//!   scopes'. They're called right after
 //!   `InitBlizzard()` (as JassHelper does: before `InitGlobals` sets the
 //!   triggers' variables), or, in a module without it, are a `main` of
 //!   their own after the first one.
@@ -288,22 +291,33 @@ pub fn lower_for(m: &Module, game: &[Signature], classes: bool, zero: bool) -> R
     let lowered = crate::structs::lower(&mut m, game, classes, zero, &mut errors);
     let struct_inits = lowered.inits;
 
-    // Each library's structs' `onInit`s before its initializer; those of
-    // no library first.
-    // The families' triggers first: initializers may use them.
+    // As JassHelper (`jasshelper__initstructs`, before the libraries'
+    // initializers): the families' triggers (initializers may use them),
+    // every module's `onInit`, then every struct's, each in a thread of
+    // its own; the structs in JassHelper's order, its text's after moving
+    // the libraries up: those in a library (a scope in one too) by the
+    // libraries' order, then the rest as written.
     let mut init: Vec<Stmt> = lowered.setup;
     let run = |f: &str| Stmt::call("ExecuteFunc", vec![Expr::string(f)]);
-    for (scope, f) in &struct_inits {
-        if scope.is_none() {
-            init.push(run(f));
+    let library_at: HashMap<&str, usize> = order.iter().enumerate().filter(|(_, i)| !m.libraries[**i].scope).map(|(k, &i)| (m.libraries[i].name.as_str(), k)).collect();
+    let parents = Scopes::of(&m);
+    let rank = |scope: &Option<String>| -> usize {
+        let mut s = scope.clone();
+        let mut last = None;
+        while let Some(cur) = s {
+            s = parents.parent.get(&cur).cloned().flatten();
+            last = Some(cur);
+        }
+        last.and_then(|l| library_at.get(l.as_str()).copied()).unwrap_or(usize::MAX)
+    };
+    let mut struct_inits: Vec<(usize, crate::structs::Init)> = struct_inits.into_iter().map(|i| (rank(&i.scope), i)).collect();
+    struct_inits.sort_by_key(|(r, _)| *r);
+    for module in [true, false] {
+        for (_, i) in struct_inits.iter().filter(|(_, i)| i.module == module) {
+            init.push(run(&i.function));
         }
     }
     for (lib, f) in &initializers {
-        for (scope, g) in &struct_inits {
-            if scope.as_deref() == Some(lib.as_str()) {
-                init.push(run(g));
-            }
-        }
         // A scope's called straight, as JassHelper does (Diablo III beta's);
         // a library's in a thread of its own.
         if let Some(f) = f {
