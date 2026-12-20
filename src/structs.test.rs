@@ -220,10 +220,12 @@ endlibrary
         // A child's allocate: its type, its parent's fields and its own.
         "set si__Animal_type[this] = 2\nset s__Animal_legs[this] = 4\nset s__Bird_wings[this] = 2\nreturn this",
         // By the type: the arguments into globals, the type's trigger.
-        "function wcb__d_Shape_area takes integer this returns real\nset wcb__da_Shape_area_0 = this\ncall TriggerEvaluate(wcb__dt_Shape_area[si__Shape_type[this]])\nreturn wcb__dr_Shape_area\nendfunction",
+        "function wcb__d_Shape_area takes integer this returns real\nset wcb__da_Shape_area_0 = this\nset wcb__r_real = 0.0\ncall TriggerEvaluate(wcb__dt_Shape_area[si__Shape_type[this]])\nreturn wcb__r_real\nendfunction",
+        // One result global a type, its zero first.
+        "real wcb__r_real = 0.0",
         // No method of its own: the interface's `defaults`.
         "if wcb__dt_Shape_name[si__Shape_type[this]] == null then\nreturn \"shape\"\nendif",
-        "function wcb__dthunk_Circle_area takes nothing returns boolean\nset wcb__dr_Shape_area = s__Circle_area(wcb__da_Shape_area_0)\nreturn true",
+        "function wcb__dthunk_Circle_area takes nothing returns boolean\nset wcb__r_real = s__Circle_area(wcb__da_Shape_area_0)\nreturn true",
         "function wcb__d_Animal_sound takes integer this, integer times returns string\nset wcb__da_Animal_sound_0 = this\nset wcb__da_Animal_sound_1 = times",
         // `super`: the parent's, straight.
         "return s__Animal_sound(this, times) + \"tweet\"",
@@ -311,9 +313,9 @@ endlibrary
     for part in [
         "trigger array wcb__fit_Op",
         "integer wcb__fia_Op_1",
-        "function wcb__fi_Op takes integer wcb__f, integer x, integer s returns integer\nset wcb__fia_Op_0 = x\nset wcb__fia_Op_1 = s\ncall TriggerEvaluate(wcb__fit_Op[wcb__f])\nreturn wcb__fir_Op\nendfunction",
+        "function wcb__fi_Op takes integer wcb__f, integer x, integer s returns integer\nset wcb__fia_Op_0 = x\nset wcb__fia_Op_1 = s\nset wcb__r_integer = 0\ncall TriggerEvaluate(wcb__fit_Op[wcb__f])\nreturn wcb__r_integer\nendfunction",
         "function wcb__fx_Op takes integer wcb__f, integer x, integer s returns nothing",
-        "function wcb__fithunk_Op_1 takes nothing returns boolean\nset wcb__fir_Op = Twice(wcb__fia_Op_0, wcb__fia_Op_1)\nreturn true",
+        "function wcb__fithunk_Op_1 takes nothing returns boolean\nset wcb__r_integer = Twice(wcb__fia_Op_0, wcb__fia_Op_1)\nreturn true",
         "function wcb__fiaction_Op_2 takes nothing returns nothing\ncall Thrice(wcb__fia_Op_0, wcb__fia_Op_1)",
         "local integer o = 1",
         "local integer n = wcb__fi_Op(o, 1, s)",

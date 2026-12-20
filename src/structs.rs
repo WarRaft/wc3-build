@@ -19,7 +19,9 @@
 //! - a family of several (an interface's, a struct's with children)
 //!   calls a method of an interface, a `stub` method and `destroy` by the
 //!   instance's type: `wcb__d_R_m` puts the arguments into globals of its
-//!   own and evaluates the trigger of the type (`wcb__dt_R_m[type]`),
+//!   own and evaluates the trigger of the type (`wcb__dt_R_m[type]`; its
+//!   result through `wcb__r_<type>`, one a type for all, as JassHelper's
+//!   `f__result_<type>`, its zero first),
 //!   whose condition (`wcb__dthunk_S_m`) calls the struct's method and
 //!   keeps what it returns; a type without one returns the interface's
 //!   `defaults`. Every other call is the struct's (or the parent's that
@@ -653,7 +655,7 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, zero: bool, erro
                 origin: Origin::file("the build"),
             });
         }
-        function_pointers(m, &types, &pointers, &mut setup);
+        function_pointers(m, &types, &pointers, true, &mut setup);
         // Function interface types, array structs and dynamic arrays are
         // integers (the classes' members and methods' too); a struct's
         // stays an object.
@@ -710,7 +712,7 @@ pub fn lower(m: &mut Module, game: &[Signature], classes: bool, zero: bool, erro
     for (root, list) in &types.families {
         destroy_triggers(m, &types, root, list, &mut setup);
     }
-    function_pointers(m, &types, &pointers, &mut setup);
+    function_pointers(m, &types, &pointers, false, &mut setup);
 
     // Struct, interface and function interface types are integers.
     let integer = |t: &mut String| {
@@ -1180,6 +1182,38 @@ fn dispatch_part(name: &str) -> String {
     if name.starts_with("operator ") { class_method(name, "") } else { name.to_string() }
 }
 
+/// The global a dispatcher's or a function interface runner's result goes
+/// through: one a type, shared by all (JassHelper's `f__result_<type>`;
+/// structs, function interfaces and dynamic arrays integers in JASS, so one
+/// `wcb__r_integer`), its type's zero first (JassHelper's has none: a type
+/// with no method (a `stub` called on 0, an interface's without
+/// `defaults`) read it unset before anything set it, and the game ended
+/// the thread).
+fn result_global(m: &mut Module, types: &Types, classes: bool, ty: &str) -> String {
+    let integer = if classes {
+        types.functions.contains_key(ty) || types.dynamic.contains_key(ty) || types.infos.get(ty).is_some_and(|i| i.array)
+    } else {
+        types.infos.contains_key(ty) || types.functions.contains_key(ty) || types.dynamic.contains_key(ty)
+    };
+    let ty = if integer { "integer" } else { ty };
+    let name = format!("wcb__r_{ty}");
+    if !m.globals.iter().any(|g| g.name == name) {
+        m.globals.push(Global::new(name.clone(), ty.to_string(), Some(zero_of(ty)), Origin::file("the build")));
+    }
+    name
+}
+
+/// A JASS type's zero: what a result is before a method sets it.
+fn zero_of(ty: &str) -> Expr {
+    Expr::lit(match ty {
+        "integer" => "0",
+        "real" => "0.0",
+        "boolean" => "false",
+        "string" => "null",
+        _ => "null",
+    })
+}
+
 fn dispatcher(m: &mut Module, types: &Types, root: &str, name: &str, setup: &mut Vec<Stmt>) {
     // Its signature: the root's, else the first of the family's that has it.
     let Some((_, me)) = types.method(root, name).or_else(|| types.families[root].iter().find_map(|s| types.method(s, name))) else {
@@ -1190,7 +1224,7 @@ fn dispatcher(m: &mut Module, types: &Types, root: &str, name: &str, setup: &mut
     let part = dispatch_part(name);
     let triggers = format!("wcb__dt_{root}_{part}");
     let arg = |k: usize| format!("wcb__da_{root}_{part}_{k}");
-    let ret = format!("wcb__dr_{root}_{part}");
+    let ret = me.returns.as_deref().map(|r| result_global(m, types, false, r)).unwrap_or_default();
     let mut t = Global::new(triggers.clone(), "trigger", None, o.clone());
     t.array = true;
     m.globals.push(t);
@@ -1198,9 +1232,6 @@ fn dispatcher(m: &mut Module, types: &Types, root: &str, name: &str, setup: &mut
     params.extend(me.params.iter().cloned());
     for (k, p) in params.iter().enumerate() {
         m.globals.push(Global::new(arg(k), p.ty.clone(), None, o.clone()));
-    }
-    if let Some(r) = &me.returns {
-        m.globals.push(Global::new(ret.clone(), r.clone(), None, o.clone()));
     }
     let ty = || Expr::Index(types.type_global(root), Box::new(this()));
     let mut body: Vec<Stmt> = params.iter().enumerate().map(|(k, p)| Stmt::set(arg(k), Expr::var(p.name.clone()))).collect();
@@ -1211,6 +1242,12 @@ fn dispatcher(m: &mut Module, types: &Types, root: &str, name: &str, setup: &mut
             otherwise: None,
             line: 0,
         });
+    }
+    // Its zero first: a type with no trigger (`this` 0, a destroyed one)
+    // gives that, not what the last call left (JassHelper's left that).
+    if me.returns.is_some() {
+        let g = m.globals.iter().find(|g| g.name == ret).map(|g| g.ty.clone()).unwrap_or_default();
+        body.push(Stmt::set(ret.clone(), zero_of(&g)));
     }
     body.push(Stmt::call("TriggerEvaluate", vec![Expr::Index(triggers.clone(), Box::new(ty()))]));
     if me.returns.is_some() {
@@ -1246,7 +1283,7 @@ fn dispatcher(m: &mut Module, types: &Types, root: &str, name: &str, setup: &mut
 /// trigger of the function's number evaluated (its condition calls it and
 /// keeps what it returns) or executed (its action calls it, a thread of
 /// its own); the triggers made before anything runs.
-fn function_pointers(m: &mut Module, types: &Types, pointers: &Pointers, setup: &mut Vec<Stmt>) {
+fn function_pointers(m: &mut Module, types: &Types, pointers: &Pointers, classes: bool, setup: &mut Vec<Stmt>) {
     let o = Origin::file("the build");
     let runs = pointers.runs.borrow();
     let functions = pointers.functions.borrow();
@@ -1255,15 +1292,12 @@ fn function_pointers(m: &mut Module, types: &Types, pointers: &Pointers, setup: 
         let sig = &types.functions[i];
         let triggers = format!("wcb__fit_{i}");
         let arg = |k: usize| format!("wcb__fia_{i}_{k}");
-        let ret = format!("wcb__fir_{i}");
+        let ret = sig.returns.as_deref().map(|r| result_global(m, types, classes, r)).unwrap_or_default();
         let mut t = Global::new(triggers.clone(), "trigger", None, o.clone());
         t.array = true;
         m.globals.push(t);
         for (k, p) in sig.params.iter().enumerate() {
             m.globals.push(Global::new(arg(k), p.ty.clone(), None, o.clone()));
-        }
-        if let Some(r) = &sig.returns {
-            m.globals.push(Global::new(ret.clone(), r.clone(), None, o.clone()));
         }
         let mut params = vec![Param { ty: "integer".into(), name: "wcb__f".into() }];
         params.extend(sig.params.iter().cloned());
@@ -1271,6 +1305,11 @@ fn function_pointers(m: &mut Module, types: &Types, pointers: &Pointers, setup: 
         let at = || Expr::Index(triggers.clone(), Box::new(Expr::var("wcb__f")));
         if evaluate {
             let mut body = set_args.clone();
+            // Its zero first: a function number of no trigger (0) gives that.
+            if sig.returns.is_some() {
+                let g = m.globals.iter().find(|g| g.name == ret).map(|g| g.ty.clone()).unwrap_or_default();
+                body.push(Stmt::set(ret.clone(), zero_of(&g)));
+            }
             body.push(Stmt::call("TriggerEvaluate", vec![at()]));
             if sig.returns.is_some() {
                 body.push(Stmt::Return { value: Some(Expr::var(ret.clone())), line: 0 });

@@ -291,8 +291,11 @@ Shape isn't built into JASS yet").
   method and `destroy` go by the instance's type: `wcb__d_R_m` puts the
   arguments into globals of its own and evaluates the type's trigger
   (`wcb__dt_R_m[type]`), whose condition calls that struct's method (or
-  its parent's) and keeps what it returns; a type without one returns
-  the interface's `defaults`; destroying runs the struct's `onDestroy`,
+  its parent's) and keeps what it returns in `wcb__r_<type>` (one a
+  type, as JassHelper's `f__result_<type>`), set to the type's zero
+  first, so a call with no trigger (`this` 0, a destroyed instance)
+  returns `false`, `0`, `null`, not what the last call left; a type
+  without one returns the interface's `defaults`; destroying runs the struct's `onDestroy`,
   then its parents'. The triggers are made before any initializer runs.
   Every other call is straight, `super.m()` to the parent's.
   `S.typeid` is the struct's type, `x.getType()` the instance's. A struct
