@@ -132,6 +132,23 @@ endfunction
     }
 }
 
+/// UjAPI's `config` can't give a native a string: the names are left to
+/// the map's `war3map.w3i`.
+#[test]
+fn config_without_strings() {
+    let out = angelscript("function config takes nothing returns nothing
+    call SetMapName(\"TRIGSTR_001\")
+    call SetMapDescription(\"TRIGSTR_003\")
+    call SetPlayers(1)
+endfunction
+function main takes nothing returns nothing
+    call SetMapName(\"later\")
+endfunction
+");
+    assert!(out.contains("void config() {\n    SetPlayers(1);\n}"), "{out}");
+    assert!(out.contains("SetMapName(\"later\")"), "{out}");
+}
+
 #[test]
 fn it_needs_common_j() {
     let m = module(&[Source { name: "t.j", text: "function main takes nothing returns nothing\nendfunction\n" }]).unwrap();

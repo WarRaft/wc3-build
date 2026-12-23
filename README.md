@@ -157,12 +157,14 @@ Shape isn't built into JASS yet").
   variable or parameter passed on to them: `bool_code`; a function
   unlike the funcdef it's given as through one written for it,
   `wcb__bool_F`, `wcb__void_F`), `'hfoo'` as in JASS, `void main()`
-  and `void config()`. UjAPI ships no `Blizzard.j`: what the code uses
+  and `void config()` (without `SetMapName` and `SetMapDescription`: a string
+  given to a native there closes the game, and `war3map.w3i` has the names).
+  UjAPI ships no `Blizzard.j`: what the code uses
   of it (`Options::blizzard_j`), and what that uses, is taken in
   (`take_used`, tree-shaking) and written too. An array is a class of
   the namespace `WC3` for each type of element used (`WC3::int_array`):
   AngelScript's `array<T>` has a size, a JASS array has none, so its
-  `get_opIndex`/`set_opIndex` read any index (what's never set, the
+  `get_opIndex`/`set_opIndex` (`property`: UjAPI wants the word) read any index (what's never set, the
   type's empty value) and grow as it's set; `a[i] = x` reads as in JASS.
   A string is never null (`null` where one goes is `""`), a variable
   always has a value, a name that's one of AngelScript's words gets the

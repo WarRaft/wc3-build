@@ -30,12 +30,18 @@
 //!   `Printer::classes` for what's written of them (the families'
 //!   tables of objects by number, each struct's `s__S__allocate`).
 //!
+//! `config` is written without `SetMapName` and `SetMapDescription`
+//! ([`CONFIG_NAMES`]): a string given to a native there closes the game
+//! (UjAPI 1.1.41.415: the game keeps its JASS machine's number, which
+//! `Jass_MakeString` needs, only once `config` is done). The names are the
+//! map's own, in its `war3map.w3i`.
+//!
 //! What JASS has that AngelScript writes otherwise:
 //!
 //! - an array is a JASS one, any index read and what's never set its
 //!   type's empty value: a class of the namespace `WC3` for each type of
 //!   element used (`WC3::int_array`), indexed as JASS does (`a[i] = x`) by
-//!   its `get_opIndex`/`set_opIndex`, growing as it's set;
+//!   its `get_opIndex`/`set_opIndex` (`property`, or UjAPI has none), growing as it's set;
 //! - a string is never null: `null` where a string goes is `""`;
 //! - a variable is always given a value (its type's empty one);
 //! - `and` binds looser than `or` in JASS, tighter in AngelScript:
@@ -51,6 +57,9 @@ use std::fmt::Write as _;
 
 use crate::ir::*;
 use crate::lua::{Types, literal_type, locals};
+
+/// What World Editor's `config` calls with a string.
+const CONFIG_NAMES: [&str; 2] = ["SetMapName", "SetMapDescription"];
 
 /// What `common.j` declares, which the code calls and reads in `Jass::`.
 #[derive(Debug, Clone, Default)]
@@ -128,11 +137,11 @@ fn array_classes(types: &BTreeSet<String>) -> String {
             "    // A JASS array: any index read, what's never set {empty}.
     class {class} {{
         private array<{elem}> v;
-        {elem} get_opIndex(int i) const {{
+        {elem} get_opIndex(int i) const property {{
             if (i < 0 || uint(i) >= v.length()) return {empty};
             return v[i];
         }}
-        void set_opIndex(int i, {elem} x) {{
+        void set_opIndex(int i, {elem} x) property {{
             if (i < 0) return;
             if (uint(i) >= v.length()) v.resize(uint(i) + 1 + v.length() / 2);
             {at}v[i] = {at}x;
@@ -477,6 +486,9 @@ struct Printer<'a> {
 /// for what they take and give back; `common` what's in `Jass::`.
 pub fn print(m: &Module, game: &[Signature], common: &Common) -> String {
     let mut m = m.clone();
+    for f in m.functions.iter_mut().filter(|f| f.sig.name == "config") {
+        f.body.retain(|s| !matches!(s, Stmt::Call { call, .. } if CONFIG_NAMES.contains(&call.name.as_str())));
+    }
     bool_code(&mut m);
     mark_classes(&mut m);
     let m = &m;
