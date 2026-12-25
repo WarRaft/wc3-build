@@ -53,8 +53,9 @@ fn each_call(body: &[Stmt], f: &mut impl FnMut(&Call)) {
     stmts(body, f);
 }
 
-/// Leaves out what nothing reachable uses: how many functions and globals.
-pub fn dead_code(m: &mut Module) -> (usize, usize) {
+/// Leaves out what nothing reachable uses, nor the author's code beside
+/// it (the names `used`): how many functions and globals.
+pub fn dead_code(m: &mut Module, used: &HashSet<String>) -> (usize, usize) {
     let functions: HashMap<&str, usize> = m.functions.iter().enumerate().map(|(i, f)| (f.sig.name.as_str(), i)).collect();
     let globals: HashMap<&str, usize> = m.globals.iter().enumerate().map(|(i, g)| (g.name.as_str(), i)).collect();
     let mut by_name = HashSet::new();
@@ -67,7 +68,7 @@ pub fn dead_code(m: &mut Module) -> (usize, usize) {
             known &= executed(&me.function.body, &mut by_name);
         }
     }
-    let mut queue: Vec<String> = Vec::new();
+    let mut queue: Vec<String> = used.iter().cloned().collect();
     if known {
         queue.extend(["main", "config"].map(String::from));
         queue.extend(by_name);

@@ -33,7 +33,7 @@ function main
 endfunction
 ";
     let mut m = module(&[Source { name: "a.j", text: src }]).unwrap();
-    let r = uglify(&mut m);
+    let r = uglify(&mut m, &Default::default());
     // counter is used most: `a`; the game's names (KillUnit, bj_MAX,
     // ExecuteFunc ...) and main are as they were.
     assert_eq!(r.names.get("counter").map(String::as_str), Some("a"));
@@ -68,7 +68,7 @@ endfunction
 fn a_name_not_known_keeps_what_it_may_name() {
     let src = "function A\nendfunction\nfunction B takes integer i\nendfunction\nfunction main\n    string s = \"A\"\n    ExecuteFunc(s)\n    B(1)\nendfunction\n";
     let mut m = module(&[Source { name: "a.j", text: src }]).unwrap();
-    let r = uglify(&mut m);
+    let r = uglify(&mut m, &Default::default());
     assert!(!r.names.contains_key("A") && r.names.contains_key("B"), "{r:?}");
     assert_eq!(r.kept.len(), 1);
 }
@@ -88,7 +88,7 @@ fn a_local_renamed_once() {
     // `distance` used most takes `a`, `d` then takes `b`: neither twice.
     let src = "function F takes integer x\n    real distance = 200\n    integer d = x\n    distance = distance + distance + d\nendfunction\nfunction main\n    F(1)\nendfunction\n";
     let mut m = module(&[Source { name: "a.j", text: src }]).unwrap();
-    uglify(&mut m);
+    uglify(&mut m, &Default::default());
     let out = crate::jass::build(&m).unwrap();
     let program = jass_rs::parse(&out).unwrap();
     assert!(!jass_rs::lint(&program).iter().any(|d| d.rule == parser_rs::rule::DUPLICATE_DECLARATION), "{out}");
@@ -100,7 +100,7 @@ fn a_global_never_meets_a_local_of_its_new_name() {
     // The array is used most: it's `a`... and the loop's `a` isn't it.
     let src = "integer array a\nfunction F\n    integer i = 0\n    loop\n        exitwhen i > 1\n        a[i] = a[i] + a[0] + a[1]\n        i = i + 1\n    endloop\nendfunction\nfunction main\n    F()\nendfunction\n";
     let mut m = module(&[Source { name: "a.j", text: src }]).unwrap();
-    uglify(&mut m);
+    uglify(&mut m, &Default::default());
     let out = crate::jass::build(&m).unwrap();
     let program = jass_rs::parse(&out).unwrap();
     let common = jass_rs::names::Declarations::default();

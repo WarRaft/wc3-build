@@ -475,3 +475,19 @@ endfunction
         assert!(out.contains(part), "{part}\nnot in:\n{out}");
     }
 }
+
+/// The author's AngelScript beside it: what it uses is made (of
+/// `Blizzard.j` too, but what it has itself), kept and named as it was.
+#[test]
+fn the_authors_code_beside_it() {
+    let names = |l: &[&str]| l.iter().map(|n| n.to_string()).collect::<std::collections::HashSet<_>>();
+    let m = crate::from_jass::module(&[crate::from_jass::Source { name: "a.j", text: "integer Count = 0\nfunction Add takes integer i returns integer\nreturn i + Count\nendfunction\nfunction Unused takes nothing returns nothing\nendfunction\nfunction main takes nothing returns nothing\ncall Add(2)\nendfunction\n" }]).unwrap();
+    let common = "type agent extends handle\nnative Nothing takes nothing returns nothing\n";
+    let blizzard = "globals\ninteger bj_wanted = 1\nendglobals\nfunction WantedBJ takes nothing returns integer\nreturn bj_wanted\nendfunction\nfunction OwnBJ takes nothing returns nothing\nendfunction\nfunction OtherBJ takes nothing returns nothing\nendfunction\n";
+    let beside = crate::jass::Beside { uses: names(&["Add", "WantedBJ", "OwnBJ"]), declares: names(&["OwnBJ", "a", "b"]) };
+    let o = Options { script: Script::AngelScript, dead_code: true, uglify: true, common_j: common.into(), blizzard_j: blizzard.into(), beside, ..Default::default() };
+    let out = build_with(&m, &o).unwrap().script;
+    assert!(out.contains("int Add(int ") && out.contains("int WantedBJ()"), "{out}");
+    assert!(!out.contains("Unused") && !out.contains("OwnBJ") && !out.contains("OtherBJ") && !out.contains("Count"), "{out}");
+    assert!(!out.contains("int a =") && !out.contains("int b =") && !out.contains("int a;"), "{out}");
+}

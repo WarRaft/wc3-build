@@ -431,12 +431,13 @@ pub fn unroll_execute_func(m: &mut Module, blizzard: &Module, keep: bool, why: &
 
 /// Takes into `m` the functions and globals of `from` (`Blizzard.j`) that
 /// it uses, and what they use (tree-shaking), in `from`'s order: the
-/// globals before `m`'s, the functions after.
-pub fn take_used(m: &mut Module, from: &Module) {
+/// globals before `m`'s, the functions after. What the author's code
+/// `beside` uses and hasn't itself too.
+pub fn take_used(m: &mut Module, from: &Module, beside: &crate::jass::Beside) {
     let mut known: HashSet<String> = m.functions.iter().map(|f| f.sig.name.clone()).chain(m.globals.iter().map(|g| g.name.clone())).collect();
     let functions: HashMap<&str, usize> = from.functions.iter().enumerate().map(|(i, f)| (f.sig.name.as_str(), i)).collect();
     let globals: HashMap<&str, usize> = from.globals.iter().enumerate().map(|(i, g)| (g.name.as_str(), i)).collect();
-    let mut queue = Vec::new();
+    let mut queue: Vec<String> = beside.uses.difference(&beside.declares).cloned().collect();
     m.functions.iter().for_each(|f| names_in(&f.body, &mut queue));
     m.globals.iter().for_each(|g| names_in_global(g, &mut queue));
     for st in &m.structs {

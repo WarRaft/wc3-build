@@ -149,7 +149,7 @@ fn named_in_text(body: &[Stmt], functions: &mut Vec<String>, globals: &mut Vec<S
 }
 
 /// Renames `m`'s names to the shortest free ones (see the module docs).
-pub fn uglify(m: &mut Module) -> Renamed {
+pub fn uglify(m: &mut Module, beside: &crate::jass::Beside) -> Renamed {
     let mut renamed = Renamed::default();
     // Locals and parameters first take names nothing else can have, so a
     // top-level name given later can't be taken for one of them.
@@ -216,6 +216,8 @@ pub fn uglify(m: &mut Module) -> Renamed {
     // Kept: the entry points; with a name not known in ExecuteFunc, every
     // function that takes nothing.
     let mut keep: HashSet<String> = ["main", "config"].iter().map(|s| s.to_string()).collect();
+    // What the author's code beside it names.
+    keep.extend(beside.uses.iter().chain(&beside.declares).cloned());
     if dynamic {
         let named: Vec<String> = m.functions.iter().filter(|f| f.sig.params.is_empty()).map(|f| f.sig.name.clone()).collect();
         renamed.kept.push(format!(

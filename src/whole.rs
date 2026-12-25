@@ -66,6 +66,9 @@ pub struct Input<'a> {
     /// The elements of one of the game's arrays
     /// ([`crate::jass::Options::array_size`]).
     pub array_size: i64,
+    /// Its author's AngelScript, one script with what's made
+    /// ([`crate::jass::Options::beside`]).
+    pub beside: crate::jass::Beside,
 }
 
 /// A piece of code: its name (a `.zn` one is Zinc), its text, and the
@@ -122,7 +125,7 @@ pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
     // AngelScript's: common.j's names in Jass::, what's used of Blizzard.j.
     let scripts = input.script == crate::jass::Script::AngelScript;
     let (common_j, blizzard_j) = if scripts { (common_j, blizzard_j) } else { Default::default() };
-    let built = crate::jass::build_with(&whole, &crate::jass::Options { uglify: input.uglify, inline: input.inline, dead_code: input.dead_code, string_hash: input.string_hash, game, script: input.script, common_j, blizzard_j, game_types, ai_natives, array_size: input.array_size })?;
+    let built = crate::jass::build_with(&whole, &crate::jass::Options { uglify: input.uglify, inline: input.inline, dead_code: input.dead_code, string_hash: input.string_hash, game, script: input.script, common_j, blizzard_j, game_types, ai_natives, array_size: input.array_size, beside: input.beside.clone() })?;
     // The program alone in the map: the game's script its declarations.
     let (program, program_problems) = match program {
         Some(p) if jvm => match crate::bytecode::with_script(&p, built.script.as_bytes()) {
@@ -191,7 +194,8 @@ fn parts(input: &Input) -> Result<(Module, Module, Module), Vec<Error>> {
         .collect();
     let env: Vec<&jass_rs::names::Declarations> = game_declared.iter().collect();
     let code = crate::from_jass::module_with_env(&sources, input.import, &env)?;
-    let used: HashSet<String> = crate::map::used_names(&code);
+    let mut used: HashSet<String> = crate::map::used_names(&code);
+    used.extend(input.beside.uses.iter().cloned());
     // The sound's file as the game finds it (`.flac` before `.wav`).
     let duration = |f: &str| crate::resource::find(f, crate::resource::Kind::Sound, |n| read(n)).and_then(|(_, b)| crate::audio::duration_ms(&b));
 

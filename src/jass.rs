@@ -37,6 +37,15 @@ const METHOD_MARK: &str = "\u{0}method";
 /// The prefix of every name the build makes.
 pub const PREFIX: &str = "wcb__";
 
+/// Code in the script beside the module's, not a build's to change (its
+/// author's AngelScript, one module with what's made): the names it uses
+/// and those it declares.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Beside {
+    pub uses: HashSet<String>,
+    pub declares: HashSet<String>,
+}
+
 /// How a build makes its JASS.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
@@ -77,6 +86,9 @@ pub struct Options {
     /// ([`crate::structs::Arrays`]). The game's JASS only: Lua's and
     /// AngelScript's arrays have no end.
     pub array_size: i64,
+    /// Its author's code beside the module's ([`Beside`]): what it uses is
+    /// made and keeps its name.
+    pub beside: Beside,
 }
 
 impl Default for Options {
@@ -93,6 +105,7 @@ impl Default for Options {
             game_types: Default::default(),
             ai_natives: Vec::new(),
             array_size: ARRAY_SIZE,
+            beside: Beside::default(),
         }
     }
 }
@@ -178,7 +191,7 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
     let mut problems = Vec::new();
     if let Some((_, blizzard)) = &angelscript {
         problems = crate::angelscript::unroll_execute_func(&mut m, blizzard, false, "(AngelScript has no ExecuteFunc: left as it is)");
-        crate::angelscript::take_used(&mut m, blizzard);
+        crate::angelscript::take_used(&mut m, blizzard, &options.beside);
     }
     let mut errors = Vec::new();
     if classes {
@@ -216,7 +229,7 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
         notes.push(format!("inline: {} call(s) inlined", crate::inline::inline(&mut m)));
     }
     if options.dead_code {
-        let (f, g) = crate::dead_code::dead_code(&mut m);
+        let (f, g) = crate::dead_code::dead_code(&mut m, &options.beside.uses);
         notes.push(format!("dead_code: {f} function(s) and {g} global(s) nothing uses left out"));
     }
     // The game's arrays have 8191 places (more in some modified games);
@@ -243,7 +256,7 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
         }
     }
     if options.uglify {
-        notes.extend(crate::uglify::uglify(&mut m).kept);
+        notes.extend(crate::uglify::uglify(&mut m, &options.beside).kept);
     }
     let script = match options.script {
         Script::Jass | Script::Jvm => print(&m),

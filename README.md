@@ -205,6 +205,11 @@ Shape isn't built into JASS yet").
   `.create` without one of its own, `.destroy`, `.deallocate` (a static
   member's value is a global's: allowed). In AngelScript `S.m.name` of
   an object's method is an error too (no function of its own to name).
+  **The author's AngelScript beside it** (`jass::Options::beside`,
+  `whole::Input::beside`: the names it uses and declares; the caller joins
+  the two into one script): what it uses is made (a placed thing's
+  `gg_unit_…`, a function of `Blizzard.j` it hasn't itself), kept by
+  `dead_code`, and no name of its is changed or given by `uglify`.
 - **`bytecode`**: the one compiler to jass-vm's register bytecode (each
   function's values in typed registers: its variables, then temporaries
   given back as each statement ends; a call's arguments in a row; the
