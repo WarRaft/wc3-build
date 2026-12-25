@@ -52,6 +52,10 @@
 //! - a name that's a word of AngelScript's (`in`, `int`, `class` ...) gets
 //!   the build's prefix (`wcb__in`).
 
+/// The first line of every script made here: one that begins with it is
+/// a build's, not its author's.
+pub const MADE: &str = "// Made by wc3-build from JASS.";
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -573,7 +577,7 @@ pub fn print(m: &Module, game: &[Signature], common: &Common) -> String {
             writeln!(body, "\nvoid {}void_{f}() {{\n    {call};\n}}", crate::jass::PREFIX)
         };
     }
-    let mut out = String::from("// Made by wc3-build from JASS.\n");
+    let mut out = format!("{MADE}\n");
     if !p.arrays.is_empty() {
         out += &array_classes(&p.arrays);
     }
