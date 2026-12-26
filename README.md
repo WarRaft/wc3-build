@@ -4,7 +4,7 @@ Builds a Warcraft III map's script. Every source (JASS, vJASS, Zinc,
 cJass, GUI triggers, the map's data) goes into one model of the code
 (the IR, `ir`), and each output is made from it: the game's JASS, Lua,
 UjAPI's AngelScript, jass-vm's bytecode. The plan and its decisions are in
-the [wc3-rs README](../wc3-rs/README.md#building-a-map); the IR keeps
+the [wc3-rs README](../wc3-rs/docs/build.md); the IR keeps
 what's object-oriented (libraries, structs, methods) for an output that
 has classes. Used by the wc3-rs server's `build` (`wc3 build`) and
 wc3-mcp's `jass_build`.
@@ -56,7 +56,7 @@ wc3-mcp's `jass_build`.
 
 ## Status
 
-What's left is in the wc3-rs README's Status.
+What's left is at the end of [wc3-rs's docs/build.md](../wc3-rs/docs/build.md).
 
 ## Reference: modules
 
@@ -594,7 +594,7 @@ injected `main` the map's, World Editor's replaced, the other `main`s
 `InitCustomTriggers`), `//! loaddata` (an SLK made `wcb__loaddata_<n>`,
 run after vJASS's initialization), `//! external` (run by the caller).
 The whole of JassHelper's manual is read and built. What's left is in
-`wc3-rs`'s README, Status.
+[wc3-rs's docs/build.md](../wc3-rs/docs/build.md).
 
 `tests/real.rs` (ignored) builds real scripts: `JASS_GAME` (folders with
 the game's `common.j` and `Blizzard.j`) and `JASS_FILES` (each built
