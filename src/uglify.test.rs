@@ -8,6 +8,14 @@ fn put_back(m: &mut Module, to: &HashMap<String, String>) {
     apply_top(m, &back);
 }
 
+/// A type never takes the name of a native's parameter: the game doesn't
+/// read `native N takes real a` where `a` is a type.
+#[test]
+fn a_types_name_isnt_a_natives_parameters() {
+    let mut m = module(&[Source { name: "t.j", text: "type wide extends handle\nnative Wide takes real a, real b returns wide\nfunction main takes nothing returns nothing\n    local wide w = Wide(1.0, 2.0)\nendfunction\n" }]).unwrap();
+    assert_eq!(uglify(&mut m, &Default::default()).names["wide"], "c");
+}
+
 #[test]
 fn names_by_use_and_the_games_kept() {
     let src = "\

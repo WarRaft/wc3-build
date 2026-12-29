@@ -83,8 +83,9 @@ pub struct Options {
     /// sized past the rest is split ([`split_big_arrays`]), and a family
     /// of structs without a size whose structs have array members has as
     /// many instances as their elements fit in the rest
-    /// ([`crate::structs::Arrays`]). The game's JASS only: Lua's and
-    /// AngelScript's arrays have no end.
+    /// ([`crate::structs::Arrays`]). In a program (jvm) every array has as
+    /// many, one declared with more its own, and `JASS_MAX_ARRAY_SIZE` is
+    /// this number. Lua's and AngelScript's arrays have no end.
     pub array_size: i64,
     /// Its author's code beside the module's ([`Beside`]): what it uses is
     /// made and keeps its name.
@@ -227,6 +228,9 @@ pub fn build_with(m: &Module, options: &Options) -> Result<Built, Vec<Error>> {
     }
     if options.inline {
         notes.push(format!("inline: {} call(s) inlined", crate::inline::inline(&mut m)));
+    }
+    if options.script == Script::Jvm {
+        crate::dead_code::declarations_unused(&mut m);
     }
     if options.dead_code {
         let (f, g) = crate::dead_code::dead_code(&mut m, &options.beside.uses);

@@ -117,7 +117,7 @@ pub fn script(input: &Input) -> Result<Script, Vec<Error>> {
     let ai_natives: Vec<crate::ir::Signature> = text("Scripts\\common.ai").map(|t| crate::from_jass::native_signatures(&t)).unwrap_or_default();
     crate::jass::declare_ai_natives(&mut whole, &ai_natives, &game);
     let jvm = input.script == crate::jass::Script::Jvm;
-    let (program, program_problems) = match (input.program || jvm).then(|| crate::bytecode::of(&whole, &game, &common_j, &blizzard_j)) {
+    let (program, program_problems) = match (input.program || jvm).then(|| crate::bytecode::of(&whole, &game, &common_j, &blizzard_j, input.array_size)) {
         Some(Ok(p)) => (Some(p), Vec::new()),
         Some(Err(e)) => (None, e),
         None => (None, Vec::new()),

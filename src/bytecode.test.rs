@@ -84,11 +84,16 @@ impl Host for Mock {
 
 /// The program of vJASS `text`, or why it can't be made.
 fn compiled(text: &str) -> Result<Program, Vec<crate::ir::Error>> {
+    sized(text, crate::jass::ARRAY_SIZE)
+}
+
+/// [`compiled`], the arrays of `size` elements.
+fn sized(text: &str, size: i64) -> Result<Program, Vec<crate::ir::Error>> {
     let m = module(&[Source { name: "t.j", text }])?;
     let common = module_as(&[Source { name: "common.j", text: COMMON }], jass_rs::Dialect::JassVm).unwrap();
     let blizzard = module_as(&[Source { name: "Blizzard.j", text: BLIZZARD }], jass_rs::Dialect::JassVm).unwrap();
     let game = crate::from_jass::signatures(COMMON).into_iter().chain(crate::from_jass::signatures(BLIZZARD)).collect::<Vec<_>>();
-    super::compiled(&m, &game, &common, &blizzard)
+    super::compiled(&m, &game, &common, &blizzard, size)
 }
 
 /// The program of vJASS `text`.
@@ -103,7 +108,11 @@ fn program(text: &str) -> Program {
 
 /// The globals, then `main`: what it printed.
 fn printed(text: &str) -> Vec<String> {
-    let vm = Vm::new(Rc::new(program(text)), IEEE);
+    run(program(text))
+}
+
+fn run(p: Program) -> Vec<String> {
+    let vm = Vm::new(Rc::new(p), IEEE);
     let mut host = Mock::default();
     let mut t = vm.thread(vm.program.init, Vec::new(), &mut host);
     assert_eq!(vm.run(&mut t, &mut host, 100000), Outcome::Done(Value::Unset));
@@ -118,6 +127,39 @@ fn printed(text: &str) -> Vec<String> {
         }
     }
     host.printed
+}
+
+/// The arrays' elements: the game's 8192, an array declared with more its
+/// own, `[build] array_size=` all of them (the locals' and instances' too).
+#[test]
+fn arrays_have_the_elements_the_build_says() {
+    let text = r#"
+globals
+    integer array plain
+    integer array big[20000]
+endglobals
+struct S
+    integer array of[100]
+endstruct
+function main takes nothing returns nothing
+    local integer array l
+    local S s = S.create()
+    set plain[8191] = 1
+    set plain[8192] = 2
+    set plain[32767] = 3
+    set plain[32768] = 4
+    set big[19999] = 5
+    set l[9000] = 6
+    set s.of[9000] = 7
+    call Print(I2S(plain[8191]) + I2S(plain[8192]) + I2S(plain[32767]) + I2S(plain[32768]) + I2S(big[19999]) + I2S(l[9000]) + I2S(s.of[9000]))
+endfunction
+"#;
+    let run = |size: i64| run(Program::read(&sized(text, size).unwrap_or_else(|e| panic!("{e:?}")).write()).unwrap());
+    assert_eq!(run(8192), ["1000500"]);
+    assert_eq!(run(32768), ["1230567"]);
+    let long = |size: i64| sized("struct S\n    integer array of[10000]\nendstruct\nfunction main takes nothing returns nothing\n    local S s = S.create()\nendfunction\n", size).err().map(|e| e[0].message.clone());
+    assert_eq!(long(8192).as_deref(), Some("S.of[10000]: an instance's array has at most 8192 elements ([build] array_size=)"));
+    assert_eq!(long(32768), None);
 }
 
 /// A child's own `create`, allocating by its parent's: a child, its

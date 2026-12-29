@@ -53,6 +53,32 @@ fn each_call(body: &[Stmt], f: &mut impl FnMut(&Call)) {
     stmts(body, f);
 }
 
+/// The file wc3-run's own declarations are given to a build for jvm in
+/// (its `jvm.j`), before the map's code.
+pub const JVM_J: &str = "jvm.j";
+
+/// Leaves out the natives and constants of [`JVM_J`] the map's code
+/// doesn't name (`m` lowered): some 1500, a map uses tens.
+pub fn declarations_unused(m: &mut Module) {
+    let from = |o: &Origin| o.file == JVM_J;
+    let mut queue: Vec<String> = Vec::new();
+    let value = |e: &Expr| vec![Stmt::Return { value: Some(e.clone()), line: 0 }];
+    m.functions.iter().for_each(|f| names_in(&f.body, &mut queue));
+    m.globals.iter().filter(|g| !from(&g.origin)).for_each(|g| names_in_global(g, &mut queue));
+    for st in &m.structs {
+        st.methods.iter().for_each(|me| names_in(&me.function.body, &mut queue));
+        st.fields.iter().filter_map(|f| f.init.as_ref()).for_each(|e| names_in(&value(e), &mut queue));
+    }
+    for i in &m.interfaces {
+        i.methods.iter().filter_map(|me| me.defaults.as_ref()).for_each(|e| names_in(&value(e), &mut queue));
+    }
+    let used: HashSet<String> = queue.iter().cloned().collect();
+    m.globals.retain(|g| !from(&g.origin) || used.contains(&g.name));
+    m.globals.iter().filter(|g| from(&g.origin)).for_each(|g| names_in_global(g, &mut queue));
+    let used: HashSet<String> = queue.into_iter().collect();
+    m.natives.retain(|n| !from(&n.origin) || used.contains(&n.sig.name));
+}
+
 /// Leaves out what nothing reachable uses, nor the author's code beside
 /// it (the names `used`): how many functions and globals.
 pub fn dead_code(m: &mut Module, used: &HashSet<String>) -> (usize, usize) {

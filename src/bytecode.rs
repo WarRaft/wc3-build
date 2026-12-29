@@ -66,6 +66,7 @@ struct Compiler {
     globals: HashMap<String, (u32, String)>,
     program: Program,
     strings: HashMap<Rc<[u8]>, u32>,
+    reals: HashMap<[i32; 3], u32>,
     /// The sources that weren't UTF-8, read as Latin-1 (each byte a
     /// character: the game's scripts are bytes).
     latin1_files: HashSet<String>,
@@ -115,6 +116,22 @@ impl Compiler {
         self.program.strings.push(b.clone());
         self.strings.insert(b, i);
         i
+    }
+
+    /// The literal of a real `l` in the program ([`Program::reals`]).
+    fn real(&mut self, l: &str) -> R<u32> {
+        let (int, frac) = l.split_once('.').unwrap_or((l, ""));
+        if !int.bytes().chain(frac.bytes()).all(|c| c.is_ascii_digit()) {
+            return Err(format!("a real {l} the game doesn't read"));
+        }
+        let digits = |s: &str| s.bytes().fold(0i32, |a, c| a.wrapping_mul(10).wrapping_add(i32::from(c - b'0')));
+        let real = [digits(int), digits(frac), frac.bytes().fold(1i32, |a, _| a.wrapping_mul(10))];
+        let next = self.program.reals.len() as u32;
+        let i = *self.reals.entry(real).or_insert(next);
+        if i == next {
+            self.program.reals.push(real);
+        }
+        Ok(i)
     }
 
     fn class(&self, name: &str) -> Option<u32> {
@@ -484,7 +501,10 @@ impl<'a> Body<'a> {
                         let s = self.c.string(&v);
                         self.emit(Op::Str { d, s })
                     }
-                    TokenKind::Real(v) => self.emit(Op::Real { d, v: (v as f32).to_bits() }),
+                    TokenKind::Real(_) => {
+                        let r = self.c.real(l)?;
+                        self.emit(Op::Real { d, r })
+                    }
                     TokenKind::Int(v) => self.emit(Op::Int { d, v: v as u32 as i32 }),
                     _ => return Err(format!("a literal {l}")),
                 },
@@ -854,15 +874,16 @@ impl<'a> Body<'a> {
 
 /// The map's code `m` (the IR as read) as the program a map carries
 /// ([`FILE`]): lowered with its classes kept, compiled with the game's
-/// `common.j` and `Blizzard.j` (their text) before it, written.
-pub fn of(m: &Module, game: &[crate::ir::Signature], common_j: &str, blizzard_j: &str) -> Result<Vec<u8>, Vec<Error>> {
+/// `common.j` and `Blizzard.j` (their text) before it, written; its
+/// arrays of `array_size` elements ([`crate::jass::Options::array_size`]).
+pub fn of(m: &Module, game: &[crate::ir::Signature], common_j: &str, blizzard_j: &str, array_size: i64) -> Result<Vec<u8>, Vec<Error>> {
     use crate::from_jass::{Source, module_as};
     if common_j.is_empty() {
         return Err(vec![Error { origin: Origin::file("the build"), message: "the program for wc3-run's VM needs the game's Scripts\\common.j".into() }]);
     }
     let common = module_as(&[Source { name: "common.j", text: common_j }], jass_rs::Dialect::JassVm)?;
     let blizzard = if blizzard_j.is_empty() { Module::default() } else { module_as(&[Source { name: "Blizzard.j", text: blizzard_j }], jass_rs::Dialect::JassVm)? };
-    Ok(compiled(m, game, &common, &blizzard)?.write())
+    Ok(compiled(m, game, &common, &blizzard, array_size)?.write())
 }
 
 /// A written program with its functions' files under `root` named from
@@ -882,7 +903,7 @@ pub fn files_from(program: &[u8], root: &str) -> Result<Vec<u8>, String> {
 }
 
 /// [`of`]'s program, of the game's `common` and `blizzard` read.
-pub fn compiled(m: &Module, game: &[crate::ir::Signature], common: &Module, blizzard: &Module) -> Result<Program, Vec<Error>> {
+pub fn compiled(m: &Module, game: &[crate::ir::Signature], common: &Module, blizzard: &Module, array_size: i64) -> Result<Program, Vec<Error>> {
     let mut m = crate::lower::lower_for(m, game, true, true, crate::structs::Arrays::default())?;
     let errors = m.not_lowered_with(true);
     if !errors.is_empty() {
@@ -890,7 +911,8 @@ pub fn compiled(m: &Module, game: &[crate::ir::Signature], common: &Module, bliz
     }
     execute_func_unrolled(&mut m, blizzard)?;
     crate::jass::classes_made(&mut m)?;
-    program(&m, common, blizzard)
+    crate::dead_code::declarations_unused(&mut m);
+    program_with(&m, common, blizzard, HashSet::new(), array_size)
 }
 
 /// Each `ExecuteFunc("Name")` made UjAPI's `ExecuteCode(function Name)`
@@ -915,6 +937,12 @@ fn execute_func_unrolled(m: &mut Module, blizzard: &Module) -> Result<(), Vec<Er
 /// native (its name looked up as the game runs). The second source's
 /// functions and globals come before the last's, as the game's do.
 pub fn strict(sources: &[(&str, &[u8])]) -> Result<Program, String> {
+    strict_sized(sources, crate::jass::ARRAY_SIZE)
+}
+
+/// [`strict`], the arrays of `array_size` elements
+/// ([`crate::jass::Options::array_size`]).
+pub fn strict_sized(sources: &[(&str, &[u8])], array_size: i64) -> Result<Program, String> {
     use crate::from_jass::{Source, module_strict};
     let mut latin1 = HashSet::new();
     let texts: Vec<(&str, String)> = sources
@@ -936,7 +964,7 @@ pub fn strict(sources: &[(&str, &[u8])]) -> Result<Program, String> {
         2 => (read(0)?, Module::default(), read(1)?),
         n => return Err(format!("{n} sources: common.j, then Blizzard.j or common.ai, then the script")),
     };
-    program_with(&script, &common, &second, latin1).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "))
+    program_with(&script, &common, &second, latin1, array_size).map_err(|e| e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "))
 }
 
 /// `program` (written) with the game's script it carries
@@ -1010,10 +1038,9 @@ pub const FILE: &str = "war3map.jvm";
 /// a script's: [`crate::jass::classes_made`]), the game's `common` and
 /// `blizzard` before it.
 pub fn program(m: &Module, common: &Module, blizzard: &Module) -> Result<Program, Vec<Error>> {
-    program_with(m, common, blizzard, HashSet::new())
+    program_with(m, common, blizzard, HashSet::new(), crate::jass::ARRAY_SIZE)
 }
 
-/// [`program`], the sources named in `latin1_files` read as Latin-1.
 /// Blizzard.j's functions and globals the map uses: what its code names
 /// (calls, `function` values, variables, `ExecuteFunc("name")`), and what
 /// those name, through, and every global made by a call (its handle given
@@ -1073,7 +1100,20 @@ fn blizzard_used(m: &Module, blizzard: &Module) -> Module {
     }
 }
 
-fn program_with(m: &Module, common: &Module, blizzard: &Module, latin1_files: HashSet<String>) -> Result<Program, Vec<Error>> {
+/// [`program`], the sources named in `latin1_files` read as Latin-1, the
+/// arrays of `array_size` elements (an array declared with more has its
+/// own), which `JASS_MAX_ARRAY_SIZE` then is.
+fn program_with(m: &Module, common: &Module, blizzard: &Module, latin1_files: HashSet<String>, array_size: i64) -> Result<Program, Vec<Error>> {
+    let sized;
+    let common = if array_size == crate::jass::ARRAY_SIZE {
+        common
+    } else {
+        let mut c = common.clone();
+        c.globals.iter_mut().filter(|g| g.name == "JASS_MAX_ARRAY_SIZE").for_each(|g| g.init = Some(Expr::int(array_size)));
+        sized = c;
+        &sized
+    };
+    let constants = |n: &str| m.globals.iter().chain(&common.globals).find(|g| g.name == n && g.constant && !g.array).and_then(|g| g.init.clone());
     let blizzard = &blizzard_used(m, blizzard);
     let fail = |origin: &Origin, e: String| vec![Error { origin: origin.clone(), message: e }];
     let build = Origin::file("the build");
@@ -1083,8 +1123,9 @@ fn program_with(m: &Module, common: &Module, blizzard: &Module, latin1_files: Ha
         class_index: HashMap::new(),
         callees: HashMap::new(),
         globals: HashMap::new(),
-        program: Program::default(),
+        program: Program { array_size: u32::try_from(array_size).unwrap_or(u32::MAX), ..Program::default() },
         strings: HashMap::new(),
+        reals: HashMap::new(),
         latin1_files,
         latin1: false,
     };
@@ -1135,7 +1176,14 @@ fn program_with(m: &Module, common: &Module, blizzard: &Module, latin1_files: Ha
         }
         let ty = c.ty(&g.ty).map_err(|e| fail(&g.origin, e))?;
         c.globals.insert(g.name.clone(), (c.program.globals.len() as u32, g.ty.clone()));
-        c.program.globals.push(Global { name: g.name.clone(), ty, array: g.array });
+        let size = match &g.size {
+            Some(e) if g.array => match crate::ir::const_int(e, &constants).and_then(|n| u32::try_from(n).ok()) {
+                Some(n) => n,
+                None => return Err(fail(&g.origin, format!("{}'s size isn't a number known before the game runs (a literal or a constant)", g.name))),
+            },
+            _ => 0,
+        };
+        c.program.globals.push(Global { name: g.name.clone(), ty, array: g.array, size });
         globals.push(g);
     }
     // Functions: Blizzard.j's (those the map hasn't of its own), the
@@ -1198,6 +1246,11 @@ fn program_with(m: &Module, common: &Module, blizzard: &Module, latin1_files: Ha
         };
         let own = m.interfaces.iter().find(|i| i.name == name).map(|i| &i.fields).or_else(|| m.structs.iter().find(|s| s.name == name).map(|s| &s.fields));
         for f in own.into_iter().flatten().filter(|f| !f.is_static) {
+            if let Some(Some(e)) = &f.array
+                && let Some(n) = crate::ir::const_int(e, &constants).filter(|&n| n > array_size)
+            {
+                return Err(fail(&f.origin, format!("{name}.{}[{n}]: an instance's array has at most {array_size} elements ([build] array_size=)", f.name)));
+            }
             if f.array.is_some() { &mut arrays } else { &mut fields }.push((f.name.clone(), f.ty.clone()));
         }
         c.classes[k].fields = fields;

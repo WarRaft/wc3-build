@@ -231,6 +231,8 @@ pub fn uglify(m: &mut Module, beside: &crate::jass::Beside) -> Renamed {
     let mut taken: HashSet<String> = WORDS.iter().map(|s| s.to_string()).collect();
     taken.extend(external);
     taken.extend(natives.iter().cloned());
+    // A native's parameter can't have a type's name (it isn't renamed).
+    taken.extend(m.natives.iter().flat_map(|n| n.sig.params.iter().map(|p| p.name.clone())));
     taken.extend(keep.iter().cloned());
 
     let mut order: Vec<&String> = declared.iter().filter(|n| !keep.contains(*n) && !natives.contains(*n)).collect();
